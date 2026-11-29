@@ -89,6 +89,11 @@
 
 #include <ETH.h>
 
+#ifdef USE_SPI
+#include <SPI.h>
+#include "esp32-hal-periman.h"
+#endif
+
 #define ETH_USES_SPI    0x80                    // Use the highest significant bit to mark SPI Ethernet
 
 const uint8_t eth_type_xtable[] = {
@@ -139,7 +144,13 @@ const uint8_t eth_type_xtable[] = {
 char eth_hostname[sizeof(TasmotaGlobal.hostname)];
 uint8_t eth_config_change;
 
+// IDF < 6: esp_interface_t / IDF >= 6: wifi_interface_t (esp_interface_t removed)
+#include "esp_idf_version.h"
+#if ESP_IDF_VERSION_MAJOR < 6
 extern esp_netif_t* get_esp_interface_netif(esp_interface_t interface);
+#else
+extern esp_netif_t* get_esp_interface_netif(wifi_interface_t interface);
+#endif
 
 void EthernetEvent(arduino_event_t *event);
 void EthernetEvent(arduino_event_t *event) {
@@ -226,16 +237,17 @@ void EthernetSetIp(void) {
 void EthernetInit(void) {
   if (!Settings->flag4.network_ethernet) { return; }
 
-  int32_t eth_type = (Settings->eth_type < sizeof(eth_type_xtable)) ? eth_type_xtable[Settings->eth_type] : 0;    // make sure we don't overflow
-  bool eth_uses_spi = (eth_type & ETH_USES_SPI);
-  eth_type = eth_type & 0x7F;     // remove SPI flag
-#if CONFIG_ETH_USE_ESP32_EMAC
+#if CONFIG_ETH_USE_ESP32_EMAC     // deprecated, please use standard module and template + configuration instead
   if (WT32_ETH01 == TasmotaGlobal.module_type) {
     Settings->eth_address = 1;                    // EthAddress
     Settings->eth_type = ETH_PHY_LAN8720;         // EthType 0 = LAN8720
     Settings->eth_clk_mode = 0;                   // EthClockMode 0 = ETH_CLOCK_GPIO0_IN
   }
 #endif  // CONFIG_ETH_USE_ESP32_EMAC
+
+  int32_t eth_type = (Settings->eth_type < sizeof(eth_type_xtable)) ? eth_type_xtable[Settings->eth_type] : 0;    // make sure we don't overflow
+  bool eth_uses_spi = (eth_type & ETH_USES_SPI);
+  eth_type = eth_type & 0x7F;     // remove SPI flag
 
   if (eth_uses_spi) {
     // Uses SPI Ethernet and needs at least SPI CS being ETH MDC
@@ -258,7 +270,7 @@ void EthernetInit(void) {
   eth_config_change = 0;
 
   strlcpy(eth_hostname, TasmotaGlobal.hostname, sizeof(eth_hostname) -5);  // Make sure there is room for "-eth"
-  strcat(eth_hostname, "-eth");
+  strlcat(eth_hostname, "-eth", sizeof(eth_hostname));  // use strlcat for defense in depth
 
   WiFi.onEvent(EthernetEvent);
 
@@ -298,17 +310,39 @@ void EthernetInit(void) {
 #endif // FIRMWARE_MINIMAL
       return;
     }
+
+    SPIClass *eth_spi = nullptr;
+#ifdef USE_SPI
+    int eth_sck = Pin(GPIO_SPI_CLK, spi_bus);
+    if ((eth_sck >= 0) &&
+        (perimanGetPinBusType(eth_sck) == ESP32_BUS_TYPE_SPI_MASTER_SCK)) {
+      if (0 == spi_bus) {
+        eth_spi = &SPI;          // Global instance every bus1 driver shares
 #ifndef FIRMWARE_MINIMAL
-    AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_ETH "Ethernet using SPI (bus%d)"), spi_bus +1);
+      } else {
+        // Bus2 drivers may use their own SPIClass instance, so the bus cannot be shared safely
+        AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_ETH "SPI bus2 in use, not shared"));
 #endif // FIRMWARE_MINIMAL
-    init_ok = (ETH.begin((eth_phy_type_t)eth_type, Settings->eth_address,
-                         eth_mdc, eth_mdio, eth_power,
-#if CONFIG_SOC_SPI_PERIPH_NUM > 2 
-                         (1 == spi_bus) ? SPI3_HOST : SPI2_HOST,
+      }
+    }
+#endif  // USE_SPI
+#ifndef FIRMWARE_MINIMAL
+    AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_ETH "Ethernet %s SPI (bus%d)"), eth_spi ? PSTR("sharing") : PSTR("using"), spi_bus +1);
+#endif // FIRMWARE_MINIMAL
+    if (eth_spi) {
+      // CS is driven by ETH using digitalWrite(), not by the SPI peripheral
+      init_ok = (ETH.begin((eth_phy_type_t)eth_type, Settings->eth_address,
+                           eth_mdc, eth_mdio, eth_power, *eth_spi));
+    } else {
+      init_ok = (ETH.begin((eth_phy_type_t)eth_type, Settings->eth_address,
+                           eth_mdc, eth_mdio, eth_power,
+#if CONFIG_SOC_SPI_PERIPH_NUM > 2
+                           (1 == spi_bus) ? SPI3_HOST : SPI2_HOST,
 #else
-                         SPI2_HOST,
+                           SPI2_HOST,
 #endif
-                         Pin(GPIO_SPI_CLK, spi_bus), Pin(GPIO_SPI_MISO, spi_bus), Pin(GPIO_SPI_MOSI, spi_bus)));
+                           Pin(GPIO_SPI_CLK, spi_bus), Pin(GPIO_SPI_MISO, spi_bus), Pin(GPIO_SPI_MOSI, spi_bus)));
+    }
   }
   if (!init_ok) {
     AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_ETH "Bad EthType %i or init error"),eth_type);

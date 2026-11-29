@@ -35,8 +35,14 @@ jobs:
           - tasmota32c5ser-safeboot
           - tasmota32c6-safeboot
           - tasmota32c6ser-safeboot
+          - tasmota32c61-safeboot
+          - tasmota32c61ser-safeboot
           - tasmota32p4-safeboot
           - tasmota32p4ser-safeboot
+          - tasmota32p4r3-safeboot
+          - tasmota32p4r3ser-safeboot
+          - tasmota32s31-safeboot
+          - tasmota32s31ser-safeboot
     steps:
       - uses: actions/checkout@v6
         with:
@@ -136,11 +142,14 @@ jobs:
           - tasmota32c3
           - tasmota32c5
           - tasmota32c6
+          - tasmota32c61
           - tasmota32p4
+          - tasmota32p4r3
           - tasmota32s2
           - tasmota32s2cdc
           - tasmota32s3
           - tasmota32solo1
+          - tasmota32s31
     steps:
       - uses: actions/checkout@v6
         with:

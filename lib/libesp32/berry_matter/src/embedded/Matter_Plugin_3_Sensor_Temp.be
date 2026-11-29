@@ -1,5 +1,5 @@
 #
-# Matter_Plugin_Sensor_Temp.be - implements the behavior for a Temperature Sensor
+# Matter_Plugin_3_Sensor_Temp.be - implements the behavior for a Temperature Sensor
 #
 # Copyright (C) 2023  Stephan Hadinger & Theo Arends
 #
@@ -86,6 +86,8 @@
 # - Temperature is multiplied by 100 to convert to Matter's 0.01°C units
 # - Typical range: -50°C to 150°C (-5000 to 15000 in Matter units)
 # - Sensor readings are filtered and matched from Tasmota's JSON sensor data
+# - Virtual (`v_temp`) MtrUpdate: numbers are raw 0.01°C, strings may carry
+#   a `C`/`F` suffix ("22.5C", "72.5F") and are converted (see update_virtual)
 #################################################################################
 
 import matter
@@ -110,8 +112,9 @@ class Matter_Plugin_Sensor_Temp : Matter_Plugin_Sensor
   # This must be overriden.
   # This allows to convert the raw sensor value to the target one, typically int
   def pre_value(val)
+    if val == nil   return nil  end            # missing reading, avoid arithmetic on nil
     # TODO simplify
-    if self.BRIDGE
+    if self.BRIDGE || self.mqtt_remote
       if self.temp_unit == self.TEMP_F          # Fahrenheit
         val = (val - 32) / 1.8
       end
@@ -122,6 +125,24 @@ class Matter_Plugin_Sensor_Temp : Matter_Plugin_Sensor
       end
       return val != nil ? int(val * 100) : nil
     end
+  end
+
+  #############################################################
+  # update_virtual
+  #
+  # Parse values received from `MtrUpdate {"Name":"...", "Temperature":...}`
+  # - number: raw Matter value in hundredths of °C (`2250` is 22.50 °C)
+  # - string with `C` or `F` suffix: value in that unit (`"22.5C"`, `"72.5F"`)
+  # - string without suffix: raw hundredths of °C (`"2250"`)
+  # Returns an error string if the value is not a number or out of range.
+  def update_virtual(payload)
+    var val = payload.find(self.JSON_NAME)
+    if val != nil
+      val = self._parse_virtual_temperature(val)
+      if val == nil   return f"Invalid '{self.JSON_NAME}'"   end
+      payload[self.JSON_NAME] = val
+    end
+    return super(self).update_virtual(payload)
   end
 
   #############################################################
@@ -143,11 +164,11 @@ class Matter_Plugin_Sensor_Temp : Matter_Plugin_Sensor
     # ====================================================================================================
     if   cluster == 0x0402              # ========== Temperature Measurement 2.3 p.97 ==========
       if   attribute == 0x0000          #  ---------- MeasuredValue / i16 (*100) ----------
-        return tlv_solo.set_or_nil(0x01 #-TLV.I2-#, self.shadow_value)
+        return tlv_solo.set_or_nil(0x02 #-TLV.I4-#, self.shadow_value)
       elif attribute == 0x0001          #  ---------- MinMeasuredValue / i16 (*100) ----------
-        return tlv_solo.set(0x01 #-TLV.I2-#, -5000)  # -50 °C
+        return tlv_solo.set(0x02 #-TLV.I4-#, -5000)  # -50 °C
       elif attribute == 0x0002          #  ---------- MaxMeasuredValue / i16 (*100) ----------
-        return tlv_solo.set(0x01 #-TLV.I2-#, 15000)  # 150 °C
+        return tlv_solo.set(0x02 #-TLV.I4-#, 15000)  # 150 °C
       end
 
     end

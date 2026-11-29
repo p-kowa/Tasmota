@@ -121,7 +121,7 @@ class WiFiClientSecure_light : public WiFiClient {
       }
     }
     int32_t getLastCipherSuite(void) {
-      return _eng->session.cipher_suite;
+      return _eng ? _eng->session.cipher_suite : 0;
     }
     inline void setLastError(int32_t err) {
       _last_error = err;
@@ -143,7 +143,7 @@ class WiFiClientSecure_light : public WiFiClient {
     }
 
   private:
-    uint32_t _loopTimeout=10000;
+    uint32_t _loopTimeout;            // TLS handshake limit in ms, set from TLS_HANDSHAKE_TIMEOUT
     void _clear();
     bool _ctx_present;
     std::shared_ptr<br_ssl_client_context> _sc;

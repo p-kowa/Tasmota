@@ -115,7 +115,13 @@ public:
     uint8_t getMaxMessageLength ()  override { return ESPNOW_MAX_MESSAGE_LENGTH; }
     void enableTransmit (bool enable) override;
     bool setChannel (uint8_t channel, wifi_second_chan_t ch2 = WIFI_SECOND_CHAN_NONE);
-    bool setWiFiBandwidth (wifi_interface_t iface = WIFI_IF_AP, wifi_bandwidth_t bw = WIFI_BW_HT20);
+    bool setWiFiBandwidth (wifi_interface_t iface = WIFI_IF_AP, wifi_bandwidth_t bw =
+#if ESP_IDF_VERSION_MAJOR < 6
+                           WIFI_BW_HT20
+#else
+                           WIFI_BW20  // IDF 6.x: WIFI_BW_HT20 renamed to WIFI_BW20
+#endif
+                           );
     bool readyToSendData ();
 
 protected:
@@ -144,8 +150,8 @@ protected:
     uint8_t sentStatus;
     int queueSize = ESPNOW_QUEUE_SIZE;
 
-    QueueHandle_t tx_queue;
-    QueueHandle_t rx_queue;
+    QueueHandle_t tx_queue = nullptr;
+    QueueHandle_t rx_queue = nullptr;
     //SemaphoreHandle_t espnow_send_mutex;
     //uint8_t channel;
     bool followWiFiChannel = false;
@@ -159,8 +165,8 @@ protected:
     static void espnowRxTask_cb (void* param);
     void espnowRxHandle ();
 
-    static void ICACHE_FLASH_ATTR rx_cb(const esp_now_recv_info_t* esp_now_info, const uint8_t* data, int len);
-    static void ICACHE_FLASH_ATTR tx_cb (uint8_t* mac_addr, uint8_t status);
+    static void ICACHE_FLASH_ATTR rx_cb (const esp_now_recv_info_t* esp_now_info, const uint8_t* data, int len);
+    static void ICACHE_FLASH_ATTR tx_cb (const esp_now_send_info_t* info, uint8_t status);
 };
 
 extern QuickEspNow quickEspNow;

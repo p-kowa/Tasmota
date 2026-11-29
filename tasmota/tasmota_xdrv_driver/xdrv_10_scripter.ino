@@ -2770,7 +2770,7 @@ int32_t fetch_jpg(uint32_t sel, char *url, uint32_t xp, uint32_t yp, uint32_t sc
         String boundary = glob_script_mem.jpg_task.http.header(headerKeys[0]);
         char *cp = strchr(boundary.c_str(), '=');
         if (cp) {
-          strcpy(glob_script_mem.jpg_task.boundary,cp + 1);
+          strlcpy(glob_script_mem.jpg_task.boundary, cp + 1, sizeof(glob_script_mem.jpg_task.boundary));
         }
       } else {
         AddLog(LOG_LEVEL_INFO,PSTR("SCR: HTTP error %d = %s"), httpCode, glob_script_mem.jpg_task.http.errorToString(httpCode).c_str());
@@ -2806,7 +2806,7 @@ int32_t fetch_jpg(uint32_t sel, char *url, uint32_t xp, uint32_t yp, uint32_t sc
           glob_script_mem.jpg_task.stream.readBytesUntil('\n', inbuff, sizeof(inbuff));
           //AddLog(LOG_LEVEL_INFO, PSTR("size = %s"), inbuff);
           char *cp = strchr(inbuff, ':');
-          uint16_t size = 0;
+          uint32_t size = 0;
           if (cp) {
             size = atoi(cp + 1);
           }
@@ -3445,8 +3445,16 @@ chknext:
             lp = GetNumericArgument(lp, OPER_EQU, &pin, gv);
 #ifdef CONFIG_IDF_TARGET_ESP32S3
             if (pin < 1 || pin > 20) pin = 1;
-#elif defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6)
-            if (pin < 0 || pin > 5) pin = 0;
+#elif defined(CONFIG_IDF_TARGET_ESP32S31)
+            if (pin < 42 || pin > 57) pin = 42;
+#elif defined(CONFIG_IDF_TARGET_ESP32C61)
+            if (pin != 1 && pin != 3 && pin != 4 && pin != 5) pin = 1;
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+            if (pin < 0 || pin > 4) pin = 0;
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+            if (pin < 1 || pin > 7) pin = 1;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+            if (pin < 0 || pin > 6) pin = 0;
 #else
             if (pin < 32 || pin > 39) pin = 32;
 #endif
@@ -10289,8 +10297,7 @@ uint8_t DownloadFile(char *file) {
     uint8_t cnt = 0;
     while (download_file.available()) {
       bread = download_file.read(buff, sizeof(buff));
-      uint16_t bw = download_Client.write((const char*)buff, bread);
-      if (!bw) break;
+      if (!WSClientWrite(download_Client, buff, bread)) break;
       cnt++;
       if (cnt>7) {
         cnt = 0;
