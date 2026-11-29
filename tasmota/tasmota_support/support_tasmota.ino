@@ -616,10 +616,9 @@ void SetPulseTimer(uint32_t index, uint32_t time)
 
 uint32_t GetPulseTimer(uint32_t index)
 {
-  long time = TimePassedSince(TasmotaGlobal.pulse_timer[index]);
-  if (time < 0) {
-    time *= -1;
-    return (time > 11100) ? (time / 1000) + 100 : (time > 0) ? time / 100 : 0;
+  int32_t time = -TimePassedSince(TasmotaGlobal.pulse_timer[index]);
+  if (TasmotaGlobal.pulse_timer[index] && time > 0) {
+      return (time > 11100) ? (time / 1000) + 100 : time / 100;
   }
   return 0;
 }
@@ -928,6 +927,13 @@ void MqttShowState(void)
       ipaddress = (uint32_t)WiFi.localIP();
     }
   }
+#ifdef USE_LOCATION
+  if (Settings->flag6.location_tele) {       // SetOption166 - (Location) Add device location/pose to tele/STATE
+    ResponseAppend_P(PSTR(","));
+    LocationResponseAppend();
+  }
+#endif  // USE_LOCATION
+
   // I only want to show one active connection for device access
   ResponseAppend_P(PSTR(",\"" D_CMND_HOSTNAME "\":\"%s\",\"" D_CMND_IPADDRESS "\":\"%_I\""),
     hostname, ipaddress);
@@ -1128,6 +1134,12 @@ void PerformEverySecond(void)
 {
   TasmotaGlobal.uptime++;
 
+#ifdef ESP8266
+#ifdef USE_ESP8266_DEBUG_HEAP
+  ESP_HeapUsageUpdate();
+#endif  // USE_ESP8266_DEBUG_HEAP
+#endif  // ESP8266
+
   if (POWER_CYCLE_TIME == TasmotaGlobal.uptime) {
     UpdateQuickPowerCycle(false);
   }
@@ -1147,6 +1159,17 @@ void PerformEverySecond(void)
     }
 #endif
   }
+
+#if defined(ESP32) && defined(USE_HEAP_MAP)
+  if (BOOT_LOOP_TIME == TasmotaGlobal.uptime) {
+    HEAP_MAP(PSTR("boot"))                       // end of boot
+    HeapMapGlobal.boot_done = true;              // with HEAP_MAP_EVENTS_BOOT_ONLY stop logging stages and driver calls
+  } else if (HEAP_MAP_PERIOD && (TasmotaGlobal.uptime > BOOT_LOOP_TIME) && (0 == (TasmotaGlobal.uptime % HEAP_MAP_PERIOD))) {
+    char stage[16];
+    snprintf_P(stage, sizeof(stage), PSTR("up %us"), (unsigned int)TasmotaGlobal.uptime);
+    HeapMap(stage, false);                       // periodic row
+  }
+#endif  // ESP32 and USE_HEAP_MAP
 
   if (TasmotaGlobal.power_on_delay) {
     if (1 == Settings->param[P_POWER_ON_DELAY2]) {       // SetOption47 1
@@ -1648,6 +1671,11 @@ void Every250mSeconds(void)
   case 3:
     {
       if (!TasmotaGlobal.global_state.network_down) {
+#if defined(ESP32) && defined(USE_HEAP_MAP)
+        if (!HeapMapGlobal.network_up) {               // network just connected, before network services start
+          HEAP_MAP(PSTR("network_connect"))
+        }
+#endif  // USE_HEAP_MAP
 #ifdef FIRMWARE_MINIMAL
 //#ifdef CONFIG_IDF_TARGET_ESP32C3
 #ifdef ESP32
@@ -1670,12 +1698,11 @@ void Every250mSeconds(void)
 #ifdef USE_WEBSERVER
         if (Settings->webserver) {
 
-#ifdef ESP8266
-          if (!WifiIsInManagerMode()) { StartWebserver(Settings->webserver); }
-#endif  // ESP8266
-#ifdef ESP32
-          StartWebserver(Settings->webserver);
-#endif  // ESP32
+          bool start_webserver = !WifiIsInManagerMode();  // Keep WifiManager pages while active
+#if defined(ESP32) && defined(USE_ETHERNET)
+          if (EthernetHasIP()) { start_webserver = true; }  // Unless Ethernet is up and needs the normal pages
+#endif  // ESP32 and USE_ETHERNET
+          if (start_webserver) { StartWebserver(Settings->webserver); }
 
 #ifdef USE_DISCOVERY
 #ifdef WEBSERVER_ADVERTISE
@@ -1695,6 +1722,12 @@ void Every250mSeconds(void)
         // send FUNC_NETWORK_UP to all modules
 //        AddLog(LOG_LEVEL_DEBUG_MORE, PSTR("WIF: Sending FUNC_NETWORK_UP"));
         XdrvXsnsCall(FUNC_NETWORK_UP);
+#if defined(ESP32) && defined(USE_HEAP_MAP)
+        if (!HeapMapGlobal.network_up) {               // FUNC_NETWORK_UP is sent every second, log only on transition to up
+          HeapMapGlobal.network_up = true;
+          HEAP_MAP(PSTR("network_started"))      // network services (webserver, mDNS, ...) started
+        }
+#endif  // USE_HEAP_MAP
 
         MqttCheck();
       } else {
@@ -1706,6 +1739,9 @@ void Every250mSeconds(void)
         // send FUNC_NETWORK_DOWN to all modules
 //        AddLog(LOG_LEVEL_DEBUG_MORE, PSTR("WIF: Sending FUNC_NETWORK_DOWN"));
         XdrvXsnsCall(FUNC_NETWORK_DOWN);
+#if defined(ESP32) && defined(USE_HEAP_MAP)
+        HeapMapGlobal.network_up = false;
+#endif  // USE_HEAP_MAP
       }                                           // Every x.75 second
     }
     break;
@@ -1872,6 +1908,11 @@ void SerialInput(void) {
           serial_buffer_overrun = true;                                            // Signal overrun but continue reading input to flush until '\n' (EOL)
         }
       }
+#ifdef USE_SERIAL_BACKSPACE
+      else if (TasmotaGlobal.serial_in_byte == 0x08 && TasmotaGlobal.serial_in_byte_counter > 0) { // Backspace (BS) - remove last char from buffer
+        TasmotaGlobal.serial_in_byte_counter--;
+      }
+#endif  // USE_SERIAL_BACKSPACE
     } else {
       if (TasmotaGlobal.serial_in_byte || Settings->flag.mqtt_serial_raw) {        // Any char between 1 and 127 or any char (0 - 255) - CMND_SERIALSEND3
         bool in_byte_is_delimiter =                                                // Char is delimiter when...
@@ -1992,6 +2033,11 @@ void TasConsoleInput(void) {
     if (XYZModemStart(TXMP_TASCONSOLE, console_in_byte)) { return; }
 #endif  // USE_XYZMODEM
 
+#ifdef USE_SERIAL_BACKSPACE
+    if (console_in_byte == 0x08 && console_buffer.length() > 0) { // Backspace (BS) - remove last char from buffer
+      console_buffer.remove(console_buffer.length() - 1);
+    } else
+#endif  // USE_SERIAL_BACKSPACE
     if (isprint(console_in_byte)) {                       // Any char between 32 and 127
       if (console_buffer.length() < INPUT_BUFFER_SIZE) {  // Add char to string if it still fits
         console_buffer += console_in_byte;
@@ -2021,6 +2067,10 @@ void TasConsoleInput(void) {
 
 void GpioInit(void)
 {
+#ifdef SOC_GP_LDO_SUPPORTED
+  LdoInit();                                               // Power IO banks before any GPIO use
+#endif  // SOC_GP_LDO_SUPPORTED
+
   if (!ValidModule(Settings->module)) {
     uint32_t module = MODULE;
     if (!ValidModule(MODULE)) {
@@ -2038,10 +2088,6 @@ void GpioInit(void)
   SetModuleType();
 
 //  AddLog(LOG_LEVEL_DEBUG, PSTR("DBG: Used GPIOs %d"), GPIO_SENSOR_END);
-
-#ifdef ESP8266
-  ConvertGpios();
-#endif  // ESP8266
 
   for (uint32_t i = 0; i < nitems(Settings->user_template.gp.io); i++) {
     if ((Settings->user_template.gp.io[i] >= AGPIO(GPIO_SENSOR_END)) && (Settings->user_template.gp.io[i] < AGPIO(GPIO_USER))) {
@@ -2183,13 +2229,29 @@ void GpioInit(void)
     }
   }
 
-  analogWriteRange(Settings->pwm_range);      // Default is 1023 (Arduino.h)
-  analogWriteFreq(Settings->pwm_frequency);   // Default is 1000 (core_esp8266_wiring_pwm.c)
-
 #ifdef ESP8266
   if ((2 == Pin(GPIO_TXD)) || (H801 == TasmotaGlobal.module_type)) { Serial.set_tx(2); }
   SetSerialSwap();
 #endif
+
+#if defined(ESP32) && defined(USE_USB_CDC_CONSOLE)
+  // The command console falls back to UART0 when no USB host is detected at boot
+  // (see tasmota.ino, "Fall back to serial port"). On SoCs whose default UART0 pins
+  // are ordinary GPIOs (ESP32-S3 43/44, C3/C6 20/21) a template may assign them to
+  // another function. UART0 keeps driving those pads, which silently corrupts that
+  // function, so release the console rather than the pins.
+  if (tasconsole_serial &&
+      (TasmotaGlobal.gpio_pin[(uint32_t)SOC_TX0] || TasmotaGlobal.gpio_pin[(uint32_t)SOC_RX0])) {
+    AddLog(LOG_LEVEL_INFO, PSTR("CMD: Serial console released, GPIO%d/GPIO%d used by template"),
+           (int)SOC_TX0, (int)SOC_RX0);
+    TasmotaGlobal.seriallog_level = 0;    // Stop logging to a console that is about to go away
+    Settings->seriallog_level = 0;
+    Serial.flush();
+    Serial.end();                         // Detaches the pads so the template function owns them
+    TasConsole = Serial;                  // Refresh the copy, it must not point at a released UART
+    tasconsole_serial = false;
+  }
+#endif  // ESP32 && USE_USB_CDC_CONSOLE
 
   uint32_t sspi_mosi = (PinUsed(GPIO_SSPI_SCLK) && PinUsed(GPIO_SSPI_MOSI)) ? SPI_MOSI : SPI_NONE;
   uint32_t sspi_miso = (PinUsed(GPIO_SSPI_SCLK) && PinUsed(GPIO_SSPI_MISO)) ? SPI_MISO : SPI_NONE;
@@ -2258,25 +2320,6 @@ void GpioInit(void)
       digitalWrite(i, 0);
     }
 
-/*
-  // Until 20210726
-
-    // Set any non-used GPIO to INPUT - Related to resetPins() in support_legacy_cores.ino
-    // Doing it here solves relay toggles at restart.
-#if CONFIG_IDF_TARGET_ESP32C3
-    else if (((i < 11) || (i > 17)) && (GPIO_NONE == mpin)) {  // Skip SPI flash interface
-      if (!((20 == i) || (21 == i))) {             // Skip serial
-        pinMode(i, INPUT);
-      }
-    }
-#else // CONFIG_IDF_TARGET_ESP32C3
-    else if (((i < 6) || (i > 11)) && (GPIO_NONE == mpin)) {  // Skip SPI flash interface
-      if (!((1 == i) || (3 == i))) {             // Skip serial
-        pinMode(i, INPUT);
-      }
-    }
-#endif // CONFIG_IDF_TARGET_ESP32C3
-*/
 #ifdef ESP8266
     // Set any non-used GPIO to INPUT - Related to resetPins() in support_legacy_cores.ino
     // Doing it here solves relay toggles at restart.
@@ -2298,8 +2341,12 @@ void GpioInit(void)
   }
 
   if (Settings->param[P_POWER_ON_DELAY]) {                 // SetOption46 - Allow Wemos D1 power to stabilize before starting I2C polling for devices powered locally
-    uint32_t init_delay = Settings->param[P_POWER_ON_DELAY] * 10;
-    AddLog(LOG_LEVEL_DEBUG, PSTR("INI: SO46 Wait %d msec"), init_delay);
+    uint32_t init_delay = Settings->param[P_POWER_ON_DELAY] * 10;     // 1 .. 200 = 10 .. 2000 msec delay
+    if (Settings->param[P_POWER_ON_DELAY] > 200) {                 
+      init_delay = (Settings->param[P_POWER_ON_DELAY] - 200) * 1000;  // 201 .. 255 = 1 .. 55 seconds delay for devices like DALI gear to become ready
+    }
+    float fdelay = (float)init_delay * 0.001f;
+    AddLog(LOG_LEVEL_DEBUG, PSTR("INI: SO46 Wait %3_f sec"), &fdelay);
     delay(init_delay);
   }
 
@@ -2363,7 +2410,9 @@ void GpioInit(void)
   }
 #endif  // ESP8266
 
+  analogWriteRange(Settings->pwm_range);      // Default is 1023 (Arduino.h)
   GpioInitPwm();
+  analogWriteFreq(Settings->pwm_frequency);   // Default is 1000 (core_esp8266_wiring_pwm.c) (Moved after init PWM #25155)
 
   for (uint32_t i = 0; i < MAX_LEDS; i++) {
     if (PinUsed(GPIO_LED1, i)) {

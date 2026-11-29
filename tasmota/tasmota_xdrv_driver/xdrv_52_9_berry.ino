@@ -267,6 +267,7 @@ void BerryObservability(bvm *vm, int event, ...) {
           be_dumpstack(vm);
         }
       }
+      break;
     case BE_OBS_GC_START:
       {
         gc_time = millis();
@@ -319,7 +320,11 @@ void BerryObservability(bvm *vm, int event, ...) {
         );
 #endif
         // make new threshold tighter when we reach high memory usage
-        if (!UsePSRAM() && vm->gc.threshold > 20*1024) {
+        if (UsePSRAM()) {
+          if (vm->gc.threshold > 200*1024) {
+            vm->gc.threshold = vm->gc.usage + 100*1024;    // increase by 100 KB
+          }
+        } else if (vm->gc.threshold > 20*1024) {
           vm->gc.threshold = vm->gc.usage + 10*1024;    // increase by only 10 KB
         }
       }
@@ -396,8 +401,8 @@ void BerryInit(void) {
     comp_set_strict(berry.vm);  /* Enable strict mode in Berry compiler, equivalent of `import strict` */
     be_set_ctype_func_handler(berry.vm, be_call_ctype_func);
 
-    if (UsePSRAM()) {     // if PSRAM is available, raise the max size to 512kb
-      berry.vm->bytesmaxsize = 512 * 1024;
+    if (UsePSRAM()) {     // if PSRAM is available, raise the max size to 1024kb
+      berry.vm->bytesmaxsize = BERRY_MAX_BYTES_SIZE_PSRAM;
     }
 
     be_load_custom_libs(berry.vm);  // load classes and modules
@@ -494,9 +499,14 @@ void CmndBrRun(void) {
 
   if (berry.vm == nullptr) { ResponseCmndChar_P(PSTR(D_BR_NOT_STARTED)); return; }
 
-  char br_cmd[XdrvMailbox.data_len+12];
+  // Use stack VLA for small payloads (≤ 2048 bytes); heap for large ones to avoid stack overflow
+  const uint32_t br_cmd_len = XdrvMailbox.data_len + 12;
+  char* br_cmd_heap = (br_cmd_len > 2048) ? (char*)malloc(br_cmd_len) : nullptr;
+  if (br_cmd_len > 2048 && br_cmd_heap == nullptr) { ResponseCmndChar_P(PSTR("out of memory")); return; }
+  char br_cmd_vla[br_cmd_len <= 2048 ? br_cmd_len : 1];  // only used when br_cmd_len <= 2048
+  char* br_cmd = (br_cmd_len <= 2048) ? br_cmd_vla : br_cmd_heap;
   // encapsulate into a function, copied from `be_repl.c` / `try_return()`
-  snprintf_P(br_cmd, sizeof(br_cmd), PSTR("return (%s)"), XdrvMailbox.data);
+  snprintf_P(br_cmd, br_cmd_len, PSTR("return (%s)"), XdrvMailbox.data);
 
   checkBeTop();
   do {
@@ -529,11 +539,9 @@ void CmndBrRun(void) {
   }
 
   checkBeTop();
+  if (br_cmd_heap != nullptr) { free(br_cmd_heap); }
 }
 
-/*********************************************************************************************\
- * Berry console
-\*********************************************************************************************/
 #ifdef USE_WEBSERVER
 
 void BrREPLRun(char * cmd) {
@@ -542,6 +550,7 @@ void BrREPLRun(char * cmd) {
   size_t cmd_len = strlen(cmd);
   size_t cmd2_len = cmd_len + 12;
   char * cmd2 = (char*) malloc(cmd2_len);
+  if (!cmd2) { return; }  // guard against malloc failure
   do {
     int32_t ret_code;
 
@@ -628,10 +637,22 @@ const char HTTP_SCRIPT_BERRY_CONSOLE[] PROGMEM =
           "sn=t.scrollTop;"
           "clearTimeout(ft);"
           "lt=setTimeout(l,ltm);" // webrefresh timer....
+        "}else if(x.readyState==4&&x.status>0){"  // HTTP error (status 0 is abort/network, ignored)
+          "var t1=document.createElement('div');"
+          "t1.classList.add('br1');"
+          "t1.style.color='#f44';"
+          "t1.innerText='HTTP error '+x.status+' '+x.statusText;"
+          "t.appendChild(t1);"
+          "t.scrollTop=1e8;"
+          "sn=t.scrollTop;"
+          "clearTimeout(ft);"
+          "lt=setTimeout(l,ltm);" // keep polling
         "}"
       "};"
-      "x.open('GET','bc?c2='+id+o,true);"  // Related to Webserver->hasArg("c2") and WebGetArg("c2", stmp, sizeof(stmp))
-      "x.send();"
+      // POST body has no request-target length limit (WebServer WEBSERVER_MAX_URI_LEN, 414 URI Too Long)
+      "x.open('POST','bc',true);"
+      "x.setRequestHeader('Content-Type','application/x-www-form-urlencoded');"
+      "x.send('c2='+id+o);"  // Related to Webserver->hasArg("c2") and Webserver->arg("c1")
       "ft=setTimeout(l,2e4);" // fail timeout, triggered 20s after asking for XHR
     "}else{"
       "lt=setTimeout(l,ltm);" // webrefresh timer....
@@ -786,6 +807,7 @@ void HandleBerryConsole(void)
     BerryInit();
     Webserver->sendHeader("Location", "/bc", true);
     Webserver->send(302, "text/plain", "");
+    return;                               // Don't send the console page after the redirect
   }
 
   AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_HTTP "Berry " D_CONSOLE));
@@ -828,6 +850,7 @@ bool Xdrv52(uint32_t function)
         BrLoad("autoexec.be");   // run autoexec.be at first tick, so we know all modules are initialized
         callBerryString(berry.vm, be_post_autoxec_code);
         berry.autoexec_done = true;
+        HEAP_MAP(PSTR("autoexec"))
 
 #ifdef USE_WEBSERVER
         // check if `web_add_handler` was missed, for example because of Berry VM restart

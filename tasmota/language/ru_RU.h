@@ -61,11 +61,13 @@
 #define D_AT "at"
 #define D_AUTO "АВТО"
 #define D_AUTO_UPDATE "Auto Update"
+#define D_AUTOMATIC "Automatic"
 #define D_BATT "Batt"                // Short for Battery
 #define D_BATTERY "Battery"
 #define D_BATTERY_CHARGE "Charge"   // Battery charge in %
 #define D_BLINK "Мигать"
 #define D_BLINKOFF "Не Мигать"
+#define D_BOOST "Boost"
 #define D_BOOT_COUNT "Количество загрузок"
 #define D_BRIGHTLIGHT "Яркость"
 #define D_BSSID "BSSID"
@@ -74,6 +76,7 @@
 #define D_BYTES "Байт"
 #define D_CELSIUS "Цельсия"
 #define D_CHANNEL "Channel"
+#define D_CHILD_LOCK "Child Lock"
 #define D_CO2 "Углекислый газ"
 #define D_CODE "код"                // Button code
 #define D_COLDLIGHT "Холодный"
@@ -89,6 +92,7 @@
 #define D_DARKLIGHT "Темный"
 #define D_DATA "Данные"
 #define D_DEBUG "Отладка"
+#define D_DECRYPTION "Decryption"
 #define D_DEWPOINT "Dew point"
 #define D_DISABLED "Блокирован"
 #define D_DISCONNECTED "Disconnected"
@@ -121,24 +125,30 @@
 #define D_HALL_EFFECT "Hall Effect"
 #define D_HCHO "Formaldehyde"
 #define D_HEATINDEX "Heat index"
+#define D_HOLIDAY "Holiday"
 #define D_HOST "Хост"
 #define D_HOSTNAME "Имя хоста"
 #define D_HUMIDITY "Влажность"
 #define D_ILLUMINANCE "Освещенность"
 #define D_IMMEDIATE "немедленно"      // Button immediate
 #define D_INDEX "Индекс"
+#define D_AIRQUALITY "Качество воздуха"
+#define D_IAQ_CALIBRATING "(калибровка базовой линии, поддерживайте чистый воздух)"
 #define D_INFO "Инфо"
 #define D_INFRARED "Инфракрасный"
 #define D_INITIALIZED "Инициализировано"
 #define D_IP_ADDRESS "IP Адрес"
 #define D_LIGHT "Свет"
+#define D_LOW "Low"
 #define D_LQI "LQI"                  // Zigbee Link Quality Index
 #define D_LWT "LWT"
+#define D_MANUAL "Manual"
 #define D_MODULE "Модуль"
 #define D_MOISTURE "Влага"
 #define D_MQ "MQ"
 #define D_MQTT "MQTT"
 #define D_MULTI_PRESS "многократное нажатие"
+#define D_NA "N/A"
 #define D_NOISE "Шум"
 #define D_NONE "Нет"
 #define D_NOX "NOx"
@@ -223,6 +233,7 @@
 #define D_WATER_DEPTH "Глубина воды"
 #define D_WEB_SERVER "Веб-сервер"
 #define D_WEIGHT "Вес"
+#define D_WINDOW_OPEN "Window open"
 
 // tasmota.ino
 #define D_WARNING_MINIMAL_VERSION "ПРЕДУПРЕЖДЕНИЕ Эта версия не поддерживает персистентные настройки"
@@ -973,6 +984,9 @@
 #define D_SENSOR_IEM3000_RX    "iEM3000 RX"
 #define D_SENSOR_MIEL_HVAC_TX  "MiEl HVAC Tx"
 #define D_SENSOR_MIEL_HVAC_RX  "MiEl HVAC Rx"
+#define D_SENSOR_MIEL_HVAC_MB_TX  "MiEl HVAC MB Tx"
+#define D_SENSOR_MIEL_HVAC_MB_RX  "MiEl HVAC MB Rx"
+#define D_SENSOR_MIEL_HVAC_MB_TXEN  "MiEl HVAC MB DE"
 #define D_SENSOR_PROJECTOR_CTRL_TX  "DLP Tx"
 #define D_SENSOR_PROJECTOR_CTRL_RX  "DLP Rx"
 #define D_SENSOR_SHELLY_DIMMER_BOOT0 "SHD Boot 0"
@@ -1341,5 +1355,16 @@
 // xnrg_25_v9240.ino
 #define D_SENSOR_V9240_TX "V9240 TX"
 #define D_SENSOR_V9240_RX "V9240 RX"
+
+#define D_SENSOR_MBS_RX_ENA    "ModBr Rx Ena"
+
+// xdrv_94_modbus_relay.ino
+#define D_MODBUSRELAY_TX         "MbsRelay TX"
+#define D_MODBUSRELAY_TX_ENA     "MbsRelay TX Ena"
+#define D_MODBUSRELAY_RX         "MbsRelay RX"
+#define D_MODBUSRELAY_RX_ENA     "MbsRelay RX Ena"
+
+// xdrv_89_esp32_shelly_emulation.ino
+#define D_SHELLY                 "Shelly"
 
 #endif  // _LANGUAGE_RU_RU_H_

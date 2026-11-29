@@ -1,5 +1,14 @@
 # Matter 1.4.1 Spec vs Tasmota Implementation — Gap Analysis & Change Spec
 
+> **Tasmota ACL profile decision (2026-09-29):** Tasmota does not implement
+> writable or fine-grained Matter ACLs. The Access Control cluster exposes one
+> immutable, fabric-scoped entry with `Administer`, `CASE`, `Subjects = null`,
+> and `Targets = null`. This grants every authenticated CASE peer on the fabric
+> full access. ACL writes return `SUCCESS` but are discarded for Apple Home
+> commissioning compatibility; CAT matching, target matching, ACL persistence,
+> and Access Control change events are intentionally omitted. See
+> `TASMOTA_FIXED_ACL_PROFILE.md` for the security and conformance tradeoffs.
+
 ## 1. Executive Summary
 
 This document compares the Matter 1.4.1 Core Specification (March 2025) against the current Tasmota Berry implementation across the message layer, commissioning (PASE/CASE), and Interaction Model. The implementation is solid and functionally correct for a resource-constrained device. The gaps identified are primarily around **session parameter negotiation** (new mandatory fields in 1.4), **InteractionModelRevision** being outdated, and a few minor protocol conformance items. No architectural changes are recommended — the current layered design is clean and appropriate for the platform.
@@ -16,13 +25,13 @@ This document compares the Matter 1.4.1 Core Specification (March 2025) against 
 - Protocol header (exchange flags I/A/R/SX/V, opcode, exchange ID, protocol ID, vendor ID, ack counter) — correct per §4.4
 - Nonce construction for encryption/decryption (SecurityFlags || MessageCounter || SourceNodeID, 13 bytes) — correct per §4.7
 - AES-128-CCM encryption/decryption with 16-byte MIC — correct per §4.7
-- Privacy flag handling with AES-CTR decryption — present (§4.8)
+- Privacy flag (P): frames with P=1 are dropped in `MessageHandler.msg_received`. Privacy is only used on group messages, which are not supported (§4.8)
 - Message version check (bits 3-7 of flags must be 0x00 for Matter 1.0) — correct
 
 #### Gaps:
 | # | Gap | Spec Reference | Severity | Notes |
 |---|-----|---------------|----------|-------|
-| M1 | Privacy encryption nonce uses `session_id` in big-endian but spec says little-endian for the 2-byte session ID in the privacy nonce | §4.8 | Low | The privacy nonce is `SessionID(2) || MIC[0..10]`. Current code uses `self.local_session_id` with `-2` (big-endian). Should verify byte order. |
+| M1 | ~~Privacy nonce byte order~~ Not a gap | §4.8 | None | The privacy nonce is `SessionID (2 bytes, big-endian) || MIC[5..15]`, as in CHIP `CryptoContext::BuildPrivacyNonce`. The privacy code was later removed because P=1 frames are dropped before decryption. |
 | M2 | Message Extensions (MX flag) are skipped but never generated | §4.4 | None | Correct behavior for a device that doesn't use MX. Parsing correctly skips them. |
 | M3 | Secured Extensions (SX flag) are skipped but never generated | §4.4 | None | Same as above, correct. |
 
@@ -102,7 +111,7 @@ This document compares the Matter 1.4.1 Core Specification (March 2025) against 
 - Commissionable discovery: `_matterc._udp` service type — correct per §4.3.1
 - Random 16-char hex instance name — correct per §4.3.1
 - TXT records: D (discriminator), VP (vendor+product), CM (commissioning mode), T (TCP support) — correct
-- Subtypes: `_L<discriminator>`, `_S<upper4bits>`, `_V<vendorID>`, `_CM1` — correct per §4.3.1
+- Subtypes: `_L<discriminator>`, `_S<upper4bits>`, `_V<vendorID>`, `_CM` — correct per §4.3.1 (the subtype is `_CM` with no digit; the mode value 1/2 goes only in the `CM=` TXT record)
 - Operational discovery: `_matter._tcp` with `<CompressedFabricID>-<NodeID>` instance — correct per §4.3.2
 - SII=500, SAI=300 defaults — correct per §4.10
 - Port 5540 — correct per §2.4

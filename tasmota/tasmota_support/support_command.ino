@@ -30,7 +30,7 @@ const char kTasmotaCommands[] PROGMEM = "|"  // No prefix
   D_CMND_MODULE "|" D_CMND_MODULES "|" D_CMND_GPIO "|" D_CMND_GPIOREAD "|" D_CMND_GPIOS "|" D_CMND_TEMPLATE "|" D_CMND_PWM "|" D_CMND_PWMFREQUENCY "|" D_CMND_PWMRANGE "|"
   D_CMND_BUTTONDEBOUNCE "|" D_CMND_SWITCHDEBOUNCE "|" D_CMND_SYSLOG "|" D_CMND_LOGHOST "|" D_CMND_LOGPORT "|"
   D_CMND_SERIALBUFFER "|" D_CMND_SERIALSEND "|" D_CMND_BAUDRATE "|" D_CMND_SERIALCONFIG "|" D_CMND_SERIALDELIMITER "|"
-  D_CMND_IPADDRESS "|" D_CMND_NTPSERVER "|" D_CMND_AP "|" D_CMND_SSID "|" D_CMND_PASSWORD "|" D_CMND_HOSTNAME "|" D_CMND_WIFICONFIG "|" D_CMND_WIFI "|" D_CMND_DNSTIMEOUT "|"
+  D_CMND_IPADDRESS "|" D_CMND_NTPSERVER "|" D_CMND_AP "|" D_CMND_BSSID "|" D_CMND_SSID "|" D_CMND_PASSWORD "|" D_CMND_HOSTNAME "|" D_CMND_WIFICONFIG "|" D_CMND_WIFI "|" D_CMND_DNSTIMEOUT "|"
   D_CMND_DEVICENAME "|" D_CMND_FN "|" D_CMND_FRIENDLYNAME "|" D_CMND_SWITCHMODE "|" D_CMND_INTERLOCK "|" D_CMND_TELEPERIOD "|" D_CMND_RESET "|"
   D_CMND_TIME "|" D_CMND_TIMEZONE "|" D_CMND_TIMESTD "|" D_CMND_TIMEDST "|" D_CMND_ALTITUDE "|"
   D_CMND_LEDPOWER "|" D_CMND_LEDSTATE "|" D_CMND_LEDMASK "|" D_CMND_LEDPWM_ON "|" D_CMND_LEDPWM_OFF "|" D_CMND_LEDPWM_MODE "|"
@@ -59,6 +59,9 @@ const char kTasmotaCommands[] PROGMEM = "|"  // No prefix
   D_CMND_TOUCH_CAL "|" D_CMND_TOUCH_THRES "|"
 #endif  // ESP32 SOC_TOUCH_VERSION_1 or SOC_TOUCH_VERSION_2
   D_CMND_CPU_FREQUENCY "|"
+#ifdef SOC_GP_LDO_SUPPORTED
+  D_CMND_LDO "|"
+#endif  // SOC_GP_LDO_SUPPORTED
 #endif  // ESP32
 
   D_CMND_SETSENSOR "|" D_CMND_SENSOR "|" D_CMND_DRIVER "|" D_CMND_JSON "|" D_CMND_JSON_PP
@@ -79,7 +82,7 @@ void (* const TasmotaCommand[])(void) PROGMEM = {
   &CmndModule, &CmndModules, &CmndGpio, &CmndGpioRead, &CmndGpios, &CmndTemplate, &CmndPwm, &CmndPwmfrequency, &CmndPwmrange,
   &CmndButtonDebounce, &CmndSwitchDebounce, &CmndSyslog, &CmndLoghost, &CmndLogport,
   &CmndSerialBuffer, &CmndSerialSend, &CmndBaudrate, &CmndSerialConfig, &CmndSerialDelimiter,
-  &CmndIpAddress, &CmndNtpServer, &CmndAp, &CmndSsid, &CmndPassword, &CmndHostname, &CmndWifiConfig, &CmndWifi, &CmndDnsTimeout,
+  &CmndIpAddress, &CmndNtpServer, &CmndAp, &CmndBSsid, &CmndSsid, &CmndPassword, &CmndHostname, &CmndWifiConfig, &CmndWifi, &CmndDnsTimeout,
   &CmndDevicename, &CmndFriendlyname, &CmndFriendlyname, &CmndSwitchMode, &CmndInterlock, &CmndTeleperiod, &CmndReset,
   &CmndTime, &CmndTimezone, &CmndTimeStd, &CmndTimeDst, &CmndAltitude,
   &CmndLedPower, &CmndLedState, &CmndLedMask, &CmndLedPwmOn, &CmndLedPwmOff, &CmndLedPwmMode,
@@ -108,6 +111,9 @@ void (* const TasmotaCommand[])(void) PROGMEM = {
   &CmndTouchCal, &CmndTouchThres,
 #endif  // ESP32 SOC_TOUCH_VERSION_1 or SOC_TOUCH_VERSION_2
   &CmndCpuFrequency,
+#ifdef SOC_GP_LDO_SUPPORTED
+  &CmndLdo,
+#endif  // SOC_GP_LDO_SUPPORTED
 #endif  // ESP32
 
   &CmndSetSensor, &CmndSensor, &CmndDriver, &CmndJson, &CmndJsonPP
@@ -194,8 +200,8 @@ void CmndWifiTest(void)
       if (pos != nullptr) {
         char ssid_test[XdrvMailbox.data_len];
         char pswd_test[XdrvMailbox.data_len];
-        subStr(ssid_test, XdrvMailbox.data, "+", 1);
-        subStr(pswd_test, XdrvMailbox.data, "+", 2);
+        subStr(ssid_test, sizeof(ssid_test), XdrvMailbox.data, "+", 1);
+        subStr(pswd_test, sizeof(pswd_test), XdrvMailbox.data, "+", 2);
         ResponseCmndIdxChar(D_JSON_TESTING);
         //Response_P(PSTR("{\"%s%d\":{\"Network\":\"%s,\"PASS\":\"%s\"}}"), XdrvMailbox.command, XdrvMailbox.index, ssid_test, pswd_test);
 
@@ -551,9 +557,8 @@ void CmndBacklog(void) {
       }
       // Do not allow command Reset in backlog
       if ((*blcommand != '\0') && (strncasecmp_P(blcommand, PSTR(D_CMND_RESET), strlen(D_CMND_RESET)) != 0))  {
-        char* temp = (char*)malloc(strlen(blcommand)+1);
+        char* temp = strdup(blcommand);
         if (temp != nullptr) {
-          strcpy(temp, blcommand);
           char* &elem = backlog.addToLast();
           elem = temp;
         }
@@ -773,9 +778,8 @@ bool SetTimedCmnd(uint32_t time, const char *command) {
     }
   }
   // Add command
-  char* cmnd = (char*)malloc(strlen(command) +1);
+  char* cmnd = strdup(command);
   if (cmnd) {
-    strcpy(cmnd, command);
     tTimedCmnd &elem = timed_cmnd.addToLast();
     elem.time = millis() + time;
     elem.command = cmnd;
@@ -901,7 +905,15 @@ void CmndStatus(void)
 
   if (0 == XdrvMailbox.index) { payload = 0; }  // All status messages in one MQTT message (status0)
 
-  if (payload > MAX_STATUS) { return; }  // {"Command":"Error"}
+  while (payload > MAX_STATUS) { 
+#ifdef ESP8266
+#ifdef USE_ESP8266_DEBUG_HEAP
+    if (44 == payload) { break; }
+#endif  // USE_ESP8266_DEBUG_HEAP
+#endif  // ESP8266  
+    return;   // {"Command":"Error"}
+  }
+
   if (!Settings->flag.mqtt_enabled && (6 == payload)) { return; }  // SetOption3 - Enable MQTT
   if (!TasmotaGlobal.energy_driver && (9 == payload)) { return; }
 #ifndef FIRMWARE_MINIMAL
@@ -980,9 +992,9 @@ void CmndStatus(void)
 #endif
                           ",\"" D_JSON_COREVERSION "\":\"" ARDUINO_CORE_RELEASE "\",\"" D_JSON_SDKVERSION "\":\"%s\","
                           "\"CpuFrequency\":%d,\"Hardware\":\"%s\""
-#ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+#if defined(CONFIG_ESP_WIFI_REMOTE_ENABLED) && !defined(SOC_WIFI_SUPPORTED)
                           ",\"HostedMCU\":{\"Hardware\":\"%s\",\"Version\":\"%s\"}"
-#endif  // CONFIG_ESP_WIFI_REMOTE_ENABLED
+#endif  // CONFIG_ESP_WIFI_REMOTE_ENABLED && !SOC_WIFI_SUPPORTED
                           "%s}}"),
                           TasmotaGlobal.version, TasmotaGlobal.image_name, GetCodeCores().c_str(), GetBuildDateAndTime().c_str()
 #ifdef ESP8266
@@ -990,9 +1002,9 @@ void CmndStatus(void)
 #endif
                           , ESP.getSdkVersion(),
                           ESP.getCpuFreqMHz(), GetDeviceHardwareRevision().c_str(),
-#ifdef CONFIG_ESP_WIFI_REMOTE_ENABLED
+#if defined(CONFIG_ESP_WIFI_REMOTE_ENABLED) && !defined(SOC_WIFI_SUPPORTED)
                           GetHostedMCU().c_str(), GetHostedFwVersion(1).c_str(),
-#endif  // CONFIG_ESP_WIFI_REMOTE_ENABLED
+#endif  // CONFIG_ESP_WIFI_REMOTE_ENABLED && !SOC_WIFI_SUPPORTED
                           GetStatistics().c_str());
     CmndStatusResponse(2);
   }
@@ -1019,23 +1031,31 @@ void CmndStatus(void)
 
   // Status 4 - StatusMEM
   if ((0 == payload) || (4 == payload)) {
-    Response_P(PSTR("{\"" D_CMND_STATUS D_STATUS4_MEMORY "\":{\"" D_JSON_PROGRAMSIZE "\":%d,\"" D_JSON_FREEMEMORY "\":%d,\"" D_JSON_HEAPSIZE "\":%d,\""
-#ifdef ESP32
-                          D_JSON_STACKLOWMARK "\":%d,\"" D_JSON_PSRMAXMEMORY "\":%d,\"" D_JSON_PSRFREEMEMORY "\":%d,\""
-#endif  // ESP32
-                          D_JSON_PROGRAMFLASHSIZE "\":%d,\"" D_JSON_FLASHSIZE "\":%d"
-                          ",\"" D_JSON_FLASHCHIPID "\":\"%06X\""
-                          ",\"FlashFrequency\":%d,\"" D_JSON_FLASHMODE "\":\"" D_TASMOTA_FLASHMODE "\""),
-                          ESP_getSketchSize()/1024, ESP_getFreeSketchSpace()/1024, ESP_getFreeHeap1024(),
-#ifdef ESP32
-                          uxTaskGetStackHighWaterMark(nullptr) / 1024, ESP.getPsramSize()/1024, ESP.getFreePsram()/1024,
-                          ESP_getFlashChipMagicSize()/1024, ESP.getFlashChipSize()/1024
-#endif  // ESP32
+    Response_P(PSTR("{\"" D_CMND_STATUS D_STATUS4_MEMORY "\":{\"" D_JSON_PROGRAMSIZE "\":%d,\"" D_JSON_FREEMEMORY "\":%d,\"" D_JSON_HEAPSIZE "\":%d"),
+                          ESP_getSketchSize()/1024, ESP_getFreeSketchSpace()/1024, ESP_getFreeHeap1024());
+
+#ifdef ESP8266
+#ifdef USE_ESP8266_DEBUG_HEAP
+    ResponseAppendHeapInfo();
+#endif  // USE_ESP8266_DEBUG_HEAP
+#else   // ESP32
+    ResponseAppend_P(PSTR(",\"" D_JSON_STACKLOWMARK "\":%d,\"" D_JSON_PSRMAXMEMORY "\":%d,\"" D_JSON_PSRFREEMEMORY "\":%d"),
+                          uxTaskGetStackHighWaterMark(nullptr) / 1024, ESP.getPsramSize()/1024, ESP.getFreePsram()/1024);
+#ifdef D_TASMOTA_PSRAMMODE
+    ResponseAppend_P(PSTR(",\"PsrMode\":\"" D_TASMOTA_PSRAMMODE "\""));
+#endif  // D_TASMOTA_PSRAMMODE
+#endif  // ESP8266 or ESP32
+
+    ResponseAppend_P(PSTR(",\"" D_JSON_PROGRAMFLASHSIZE "\":%d,\"" D_JSON_FLASHSIZE "\":%d"
+                          ",\"" D_JSON_FLASHCHIPID "\":\"%06X\",\"FlashFrequency\":%d"
+                          ",\"" D_JSON_FLASHMODE "\":\"" D_TASMOTA_FLASHMODE "\""),
 #ifdef ESP8266
                           ESP_getFlashChipSize()/1024, ESP.getFlashChipRealSize()/1024
-#endif // ESP8266
-                          , ESP_getFlashChipId()
-                          , ESP_getFlashChipSpeed()/1000000);
+#else   // ESP32
+                          ESP_getFlashChipMagicSize()/1024, ESP.getFlashChipSize()/1024
+#endif  // ESP8266 or ESP32
+                          , ESP_getFlashChipId(), ESP_getFlashChipSpeed()/1000000);
+
     ResponseAppendFeatures();
     XsnsDriverState();
     ResponseAppend_P(PSTR(",\"Sensors\":"));
@@ -1136,6 +1156,12 @@ void CmndStatus(void)
                           GetDateAndTime(DT_UTC).c_str(), GetDateAndTime(DT_LOCALNOTZ).c_str(), GetDateAndTime(DT_DST).c_str(),
                           GetDateAndTime(DT_STD).c_str(), stemp);
 #endif  // USE_TIMERS and USE_SUNRISE
+#ifdef USE_LOCATION
+    TasmotaGlobal.mqtt_data.remove(ResponseLength() -2);  // Reopen StatusTIM object by removing "}}"
+    ResponseAppend_P(PSTR(","));
+    LocationResponseAppend();
+    ResponseJsonEndEnd();
+#endif  // USE_LOCATION
     CmndStatusResponse(7);
   }
 
@@ -1183,6 +1209,17 @@ void CmndStatus(void)
     if (ShutterStatus()) { CmndStatusResponse(13); }
   }
 #endif
+
+#ifdef ESP8266
+#ifdef USE_ESP8266_DEBUG_HEAP
+  // Status 44 - Trigger umm heap dump to serial + OOM test
+  if (44 == payload) {
+    SerialHeapDump();
+    Response_P(PSTR("{\"" D_CMND_STATUS "44\":{\"HeapDump\":\"Serial output only\"}}"));
+    CmndStatusResponse(44);
+  }
+#endif  // USE_ESP8266_DEBUG_HEAP
+#endif  // ESP8266
 
   CmndStatusResponse(99);
 
@@ -1520,9 +1557,66 @@ void CmndSavedata(void)
   ResponseCmndChar((Settings->save_data > 1) ? stemp1 : GetStateText(Settings->save_data));
 }
 
+void SetOptionShow(uint32_t display_set) {
+  // display_set = 0 - "SetOption":"0,!1,!2,3,!4,!5,!6,!7 ... !162,!163,!164,!165"
+  // display_set = 1 - "SetOptionSet":[0,3,15,56,57,59,95,96,128]
+  ResponseAppend_P(PSTR("\"" D_CMND_SETOPTION "%s\":"),
+    (0 == display_set) ? "" : "Set");
+  uint32_t flag[5];
+  flag[0] = Settings->flag.data;                   // SetOption0 .. 31
+  flag[1] = Settings->flag3.data;                  // SetOption50 .. 81
+  flag[2] = Settings->flag4.data;                  // SetOption82 .. 113
+  flag[3] = Settings->flag5.data;                  // SetOption114 .. 145
+  flag[4] = Settings->flag6.data;                  // SetOption146 .. 177
+  bool first_shown = false;
+  for (uint32_t i = 0; i <= MAX_SETOPTION_USED - PARAM8_SIZE; i++) {
+    bool option_set = bitRead(flag[i / 32], i % 32);
+    if (display_set && !option_set) { continue; }  // Report only options set (1)
+    ResponseAppend_P(PSTR("%s%s%d"), 
+      (first_shown) ? "," : (0 == display_set) ? "\"" : "[",
+      (option_set) ? "" : "!",
+      (i < 32) ? i : i + PARAM8_SIZE);
+    first_shown = true;
+  }
+  ResponseAppend_P(PSTR("%s"), (0 == display_set) ? "\"" : "]");
+}
+
 void CmndSetoption(void) {
-  snprintf_P(XdrvMailbox.command, CMDSZ, PSTR(D_CMND_SETOPTION));  // Rename result shortcut command SO to SetOption
-  CmndSetoptionBase(1);
+  if (!XdrvMailbox.usridx) {
+    // SetOption   - Report all boolean options where preceded by ! means not-set (0)
+    // SetOption 0 - Report only boolean options set (1) AND all multi value options (SetOption32 .. 49)
+    // SetOption 1 - Report only boolean options set (1)
+    // SetOption 2 - Report all multi value options (SetOption32 .. 49)
+    Response_P(PSTR("{"));
+    int display_option = XdrvMailbox.payload;
+    if ((display_option >= 0) && (display_option <= 2)) {
+      // SetOption 0 or 1 - Report only options set (1)
+      //   "SetOptionSet":[0,3,15,56,57,59,95,96,128]
+      if ((0 == display_option) || (1 == display_option)) {
+        SetOptionShow(1);
+      }
+      // SetOption 0 or 2 - Report all multi value options (SetOption32 .. 49)
+      //   "SetOption32_49":[40,5,200,0,1,0,6,0,0,60,90,255,0,40,0,0,0,0]
+      if ((0 == display_option) || (2 == display_option)) {
+        ResponseAppend_P(PSTR("%s\"" D_CMND_SETOPTION "32_49\":["),
+          (0 == display_option) ? "," : "");
+        for (uint32_t i = 0; i < PARAM8_SIZE; i++) {
+          ResponseAppend_P(PSTR("%s%d"),
+            (i) ? "," : "",
+            Settings->param[i]);                   // SetOption32 .. 49
+        }
+        ResponseAppend_P(PSTR("]"));
+      }
+    } else {
+      // SetOption - Report all boolean options where preceded by ! means not-set (0)
+      //   "SetOption":"0,!1,!2,3,!4,!5,!6,!7 ... !162,!163,!164,!165"
+      SetOptionShow(0);
+    }
+    ResponseAppend_P(PSTR("}"));
+  } else {
+    snprintf_P(XdrvMailbox.command, CMDSZ, PSTR(D_CMND_SETOPTION));  // Rename result shortcut command SO to SetOption
+    CmndSetoptionBase(1);
+  }
 }
 
 // Code called by SetOption and by Berry
@@ -1883,7 +1977,7 @@ void CmndModule(void)
   if (XdrvMailbox.index == 2) {
     module_real = Settings->fallback_module;
     module_number = (USER_MODULE == Settings->fallback_module) ? 0 : Settings->fallback_module +1;
-    strcat(XdrvMailbox.command, "2");
+    strlcat(XdrvMailbox.command, "2", CMDSZ);
   }
   Response_P(S_JSON_COMMAND_NVALUE_SVALUE, XdrvMailbox.command, module_number, AnyModuleName(module_real).c_str());
 }
@@ -1926,12 +2020,18 @@ bool GpioSensorType(uint32_t gpio, uint32_t sensor_type) {
 
 void CmndGpio(void) {
   // Gpio         - Show all GPIOs available in module like {"GPIO0":{"None":0},"GPIO1":{"None":0},"GPIO2":{"Relay1":224},...
-  // Gpio 1       - Show all GPIOs available in module like {"GPIO":[[0,0,"None"],[1,0,"None"],[2,224,"Relay1"],...
+  // Gpio 1       - Show all GPIOs available in module like {"GPIO":[[0,0,"None","M"],[1,0,"None","M"],[2,224,"Relay1","M"],...
   // Gpio 2       - Show all GPIOs available in module like {"GPIO":[[0,0],[1,0],[2,224],...
   // Gpio 3       - Show all GPIOs available in module like {"GPIO":[0,0,224,...
   // Gpio 10      - Show configured GPIOs in module like {"GPIO2":{"Relay1":224},...
-  // Gpio 11      - Show configured GPIOs in module like {"GPIO":[[2,224,"Relay1"],...
+  // Gpio 11      - Show configured GPIOs in module like {"GPIO":[[2,224,"Relay1","M"],...
   // Gpio 12      - Show configured GPIOs in module like {"GPIO":[[2,224],...
+  // Gpio 20      - Show configured GPIOs in template like {"GPIO2":{"Relay1":224},...
+  // Gpio 21      - Show configured GPIOs in template like {"GPIO":[[2,224,"Relay1","T"],...
+  // Gpio 22      - Show configured GPIOs in template like {"GPIO":[[2,224],...
+  // Gpio 250     - Show configured GPIOs in template and module like {"GPIO2":{"Relay1":224},...
+  // Gpio 251     - Show configured GPIOs in template and module like {"GPIO":[[2,224,"Relay1","M"],...
+  // Gpio 252     - Show configured GPIOs in template and module like {"GPIO":[[2,224],...
   // Gpio 255     - Show all GPIOs available in template configuration
   // Gpio2 224    - Set a single GPIO. GPIO2 as Relay1
   // Gpio {"GPIO":[32,0,448,0,224,225,0,0,0,1792,1824,0,0,0]} - Set all module GPIOs
@@ -1969,15 +2069,33 @@ void CmndGpio(void) {
     bool jsflg1 = false;
     bool jsflg2 = false;
     bool show_sensor_type_only = false;
+    bool show_template_only = false;
+    bool show_template_and_module = false;
     if ((XdrvMailbox.payload >= 10) && (XdrvMailbox.payload <= 12)) {
       XdrvMailbox.payload -= 10;
       show_sensor_type_only = true;
     }
+    if ((XdrvMailbox.payload >= 20) && (XdrvMailbox.payload <= 22)) {
+      XdrvMailbox.payload -= 20;
+      show_sensor_type_only = true;
+      show_template_and_module = true;
+      show_template_only = true;
+    }
+    if ((XdrvMailbox.payload >= 250) && (XdrvMailbox.payload <= 252)) {
+      XdrvMailbox.payload -= 250;
+      show_sensor_type_only = true;
+      show_template_and_module = true;
+    }
+    if (255 == XdrvMailbox.payload) {
+      show_template_and_module = true;
+    }
     for (uint32_t i = 0; i < nitems(Settings->my_gp.io); i++) {
-      if (ValidGPIO(i, template_gp.io[i]) || ((255 == XdrvMailbox.payload) && !FlashPin(i))) {
+      if (ValidGPIO(i, template_gp.io[i]) || (show_template_and_module && !FlashPin(i))) {
         uint32_t sensor_type = Settings->my_gp.io[i];
-        if (!ValidGPIO(i, template_gp.io[i])) {
+        char sensor_source = 'M';                    // Module configuration
+        if (show_template_only || !ValidGPIO(i, template_gp.io[i])) {
           sensor_type = template_gp.io[i];
+          sensor_source = 'T';                       // Template configuration
           if (AGPIO(GPIO_USER) == sensor_type) {     // A user GPIO equals a not connected (=GPIO_NONE) GPIO here
             sensor_type = GPIO_NONE;
           }
@@ -2010,7 +2128,7 @@ void CmndGpio(void) {
           switch (XdrvMailbox.payload) {
             case 1:
               char stemp1[TOPSZ];
-              ResponseAppend_P(PSTR("[%d,%d,\"%s%s\"]"), i, sensor_type, GetTextIndexed(stemp1, sizeof(stemp1), sensor_name_idx, sensor_names), sindex);
+              ResponseAppend_P(PSTR("[%d,%d,\"%s%s\",\"%c\"]"), i, sensor_type, GetTextIndexed(stemp1, sizeof(stemp1), sensor_name_idx, sensor_names), sindex, sensor_source);
               break;
             case 2:
               ResponseAppend_P(PSTR("[%d,%d]"), i, sensor_type);
@@ -2143,7 +2261,7 @@ void CmndTemplate(void)
         if (8 == i) { j = 12; }
 #endif  // ESP8266
 #ifdef ESP32
-#if CONFIG_IDF_TARGET_ESP32C2 || CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C6
+#if CONFIG_IDF_TARGET_ESP32C2 || CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C6 || CONFIG_IDF_TARGET_ESP32C61
         // No change
 #elif CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
 //        if (22 == i) { j = 33; }  // TODO 20230821 verify
@@ -2191,7 +2309,7 @@ void CmndBaudrate(void)
 {
   if (XdrvMailbox.payload >= 300) {
     XdrvMailbox.payload /= 300;  // Make it a valid baudrate
-    TasmotaGlobal.baudrate = (XdrvMailbox.payload & 0xFFFF) * 300;
+    SetTasmotaGlobalBaudrate((XdrvMailbox.payload & 0xFFFF) * 300);
     SetSerialBaudrate(TasmotaGlobal.baudrate);
   }
   ResponseCmndNumber(TasmotaGlobal.baudrate);
@@ -2394,6 +2512,22 @@ void CmndAp(void)
     TasmotaGlobal.restart_flag = 2;
   }
   Response_P(S_JSON_COMMAND_NVALUE_SVALUE, XdrvMailbox.command, Settings->sta_active +1, EscapeJSONString(SettingsText(SET_STASSID1 + Settings->sta_active)).c_str());
+}
+
+void CmndBSsid(void) {
+  if ((XdrvMailbox.index > 0) && (XdrvMailbox.index <= MAX_SSIDS)) {
+    if (!XdrvMailbox.usridx) {
+      ResponseCmndAll(SET_APBSSID1, MAX_SSIDS);
+    } else {
+      if ((Shortcut() < 2) || (17 == XdrvMailbox.data_len)) {  // Valid BSSID = 18:E8:29:CA:17:C1
+        SettingsUpdateText(SET_APBSSID1 + XdrvMailbox.index -1,
+                (SC_CLEAR == Shortcut()) ? "" : (SC_DEFAULT == Shortcut()) ? (1 == XdrvMailbox.index) ? AP_BSSID1 : AP_BSSID2 : XdrvMailbox.data);
+        Settings->sta_active = XdrvMailbox.index -1;
+        TasmotaGlobal.restart_flag = 2;
+      }
+      ResponseCmndIdxChar(SettingsText(SET_APBSSID1 + XdrvMailbox.index -1));
+    }
+  }
 }
 
 void CmndSsid(void)
@@ -3044,10 +3178,7 @@ void CmndSetSensor(void)
 {
   if (XdrvMailbox.index < MAX_XSNS_DRIVERS) {
     if (XdrvMailbox.payload >= 0) {
-      bitWrite(Settings->sensors[0][XdrvMailbox.index / 32], XdrvMailbox.index % 32, XdrvMailbox.payload &1);
-      if (1 == XdrvMailbox.payload) {
-        TasmotaGlobal.restart_flag = 2;  // To safely re-enable a sensor currently most sensor need to follow complete restart init cycle
-      }
+      XsnsSensorSet(0, XdrvMailbox.index, XdrvMailbox.payload &1);
     }
     Response_P(PSTR("{\"" D_CMND_SETSENSOR "\":"));
     XsnsSensorState(0);

@@ -24,7 +24,7 @@ import matter
 class Matter_Commissioning
   var device                          # reference to the main Device instance
 
-  static var PBKDF_ITERATIONS = 1000  # I don't see any reason to choose a different number
+  static var PBKDF_ITERATIONS = 1000  # PBKDF2 iteration count for the SPAKE2+ verifier
   static var PASE_TIMEOUT = 10*60     # default open commissioning window (10 minutes)
   # Operational discovery TXT records per Matter 1.4.1 spec §4.3.2
   static var OP_DISCOVERY_TXT = {
@@ -66,7 +66,7 @@ class Matter_Commissioning
   end
 
   #############################################################
-  # dispatch every second click to sub-objects that need it
+  # Close the commissioning window when its timeout is reached
   def every_second()
     if self.commissioning_open != nil && tasmota.time_reached(self.commissioning_open)    # timeout reached, close provisioning
       self.stop_basic_commissioning()   # properly close commissioning and remove mDNS
@@ -117,7 +117,13 @@ class Matter_Commissioning
     self.commissioning_L  = L
     self.commissioning_admin_fabric = admin_fabric
 
-    tasmota.when_network_up(def () self.mdns_announce_PASE() end)
+    # If network is down, the announce is deferred; the window may be closed
+    # by then (timeout, revoke...), so check again before announcing
+    tasmota.when_network_up(def ()
+      if self.commissioning_open != nil
+        self.mdns_announce_PASE()
+      end
+    end)
   end
 
   #############################################################
@@ -185,7 +191,7 @@ class Matter_Commissioning
   #
   # Deferred until next tick.
   def start_operational_discovery_deferred(fabric)
-    # defer to next click
+    # defer to next tick
     tasmota.defer(/-> self.start_operational_discovery(fabric))
   end
 
@@ -194,7 +200,7 @@ class Matter_Commissioning
   #
   # Deferred until next tick.
   def start_commissioning_complete_deferred(session)
-    # defer to next click
+    # defer to next tick
     tasmota.defer(/-> self.start_commissioning_complete(session))
   end
 
@@ -300,10 +306,17 @@ class Matter_Commissioning
     var sii = 500     # SESSION_IDLE_INTERVAL: 500ms (spec default)
     var sai = 300     # SESSION_ACTIVE_INTERVAL: 300ms (spec default)
 
+    # Remove any previous PASE announce before creating new random instance names,
+    # otherwise re-opening an already open window leaves an orphan `_matterc` entry
+    self.mdns_remove_PASE()
+
+    # CM=1 Basic Commissioning (root passcode), CM=2 Enhanced Commissioning (opened by an admin with OpenCommissioningWindow)
+    var cm = (self.commissioning_admin_fabric != nil) ? 2 : 1
+
     var services = {
       "VP": f"{self.device.VENDOR_ID}+{self.device.PRODUCT_ID}",
       "D": self.commissioning_discriminator,
-      "CM":1,                           # requires passcode
+      "CM":cm,                          # commissioning mode, requires passcode
       "T":0,                            # no support for TCP
       "SII":sii, "SAI":sai
       # Note: ICD key is only for devices that support LITS (Long Idle Time Support) feature
@@ -311,8 +324,8 @@ class Matter_Commissioning
       # Since we're a simple SIT device without LITS, we don't advertise ICD key
     }
 
-    self.commissioning_instance_wifi = crypto.random(8).tohex()    # 16 characters random hostname
-    self.commissioning_instance_eth = crypto.random(8).tohex()    # 16 characters random hostname
+    self.commissioning_instance_wifi = crypto.random(8).tohex()    # 16 hex characters, random mDNS service instance name
+    self.commissioning_instance_eth = crypto.random(8).tohex()    # 16 hex characters, random mDNS service instance name
 
     try
       if self.hostname_eth
@@ -333,7 +346,7 @@ class Matter_Commissioning
         subtype = "_V" + str(self.device.VENDOR_ID)
         log("MTR: adding subtype: "+subtype, 3)
         mdns.add_subtype("_matterc", "_udp", self.commissioning_instance_eth, self.hostname_eth, subtype)
-        subtype = "_CM1"
+        subtype = "_CM"                 # Commissioning Mode subtype (spec 4.3.1.8), no digit
         log("MTR: adding subtype: "+subtype, 3)
         mdns.add_subtype("_matterc", "_udp", self.commissioning_instance_eth, self.hostname_eth, subtype)
       end
@@ -355,7 +368,7 @@ class Matter_Commissioning
         subtype = "_V" + str(self.device.VENDOR_ID)
         log("MTR: adding subtype: "+subtype, 3)
         mdns.add_subtype("_matterc", "_udp", self.commissioning_instance_wifi, self.hostname_wifi, subtype)
-        subtype = "_CM1"
+        subtype = "_CM"                 # Commissioning Mode subtype (spec 4.3.1.8), no digit
         log("MTR: adding subtype: "+subtype, 3)
         mdns.add_subtype("_matterc", "_udp", self.commissioning_instance_wifi, self.hostname_wifi, subtype)
       end
@@ -370,26 +383,29 @@ class Matter_Commissioning
   def mdns_remove_PASE()
     import mdns
 
-    try
-      if self.mdns_pase_eth
-        log(format("MTR: calling mdns.remove_service(%s, %s, %s, %s)", "_matterc", "_udp", self.commissioning_instance_eth, self.hostname_eth), 3)
+    # each interface is removed independently so that a failure on one does not leave the other announced
+    if self.mdns_pase_eth
+      self.mdns_pase_eth = false
+      try
         log(format("MTR: remove mDNS on %s '%s'", "eth", self.commissioning_instance_eth), 3)
-        self.mdns_pase_eth = false
         mdns.remove_service("_matterc", "_udp", self.commissioning_instance_eth, self.hostname_eth)
+      except .. as e, m
+        log("MTR: Exception" + str(e) + "|" + str(m), 2)
       end
-      if self.mdns_pase_wifi
-        log(format("MTR: calling mdns.remove_service(%s, %s, %s, %s)", "_matterc", "_udp", self.commissioning_instance_wifi, self.hostname_wifi), 3)
+    end
+    if self.mdns_pase_wifi
+      self.mdns_pase_wifi = false
+      try
         log(format("MTR: remove mDNS on %s '%s'", "wifi", self.commissioning_instance_wifi), 3)
-        self.mdns_pase_wifi = false
         mdns.remove_service("_matterc", "_udp", self.commissioning_instance_wifi, self.hostname_wifi)
+      except .. as e, m
+        log("MTR: Exception" + str(e) + "|" + str(m), 2)
       end
-    except .. as e, m
-      log("MTR: Exception" + str(e) + "|" + str(m), 2)
     end
   end
 
   #############################################################
-  # Start UDP mDNS announcements for commissioning for all persisted sessions
+  # Announce operational discovery for all active fabrics
   def mdns_announce_op_discovery_all_fabrics()
     for fabric: self.device.sessions.active_fabrics()
       if fabric.get_device_id() && fabric.get_fabric_id()
@@ -399,7 +415,7 @@ class Matter_Commissioning
   end
 
   #############################################################
-  # Start UDP mDNS announcements for commissioning
+  # Announce operational discovery (_matter._tcp) for one fabric
   def mdns_announce_op_discovery(fabric)
     import mdns
     try

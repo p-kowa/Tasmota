@@ -60,11 +60,13 @@
 #define D_AT "at"
 #define D_AUTO "ΑΥΤΟΜΑΤΟ"
 #define D_AUTO_UPDATE "Auto Update"
+#define D_AUTOMATIC "Automatic"
 #define D_BATT "Batt"                // Short for Battery
 #define D_BATTERY "Battery"
 #define D_BATTERY_CHARGE "Charge"   // Battery charge in %
 #define D_BLINK "Blink"
 #define D_BLINKOFF "BlinkOff"
+#define D_BOOST "Boost"
 #define D_BOOT_COUNT "Καταμέτρηση εκκινήσεων"
 #define D_BRIGHTLIGHT "Φωτεινό"
 #define D_BSSID "BSSId"
@@ -73,6 +75,7 @@
 #define D_BYTES "Bytes"
 #define D_CELSIUS "Κελσίου"
 #define D_CHANNEL "Κανάλι"
+#define D_CHILD_LOCK "Child Lock"
 #define D_CO2 "Διοξείδιο του άνθρακα"
 #define D_CODE "κώδικας"                // Button code
 #define D_COLDLIGHT "Ψυχρό"
@@ -88,6 +91,7 @@
 #define D_DARKLIGHT "Σκοτεινό"
 #define D_DATA "Δεδομένα"
 #define D_DEBUG "Debug"
+#define D_DECRYPTION "Decryption"
 #define D_DEWPOINT "Dew point"
 #define D_DISABLED "Ανενεργό"
 #define D_DISCONNECTED "Disconnected"
@@ -120,24 +124,30 @@
 #define D_HALL_EFFECT "Hall Effect"
 #define D_HCHO "Formaldehyde"
 #define D_HEATINDEX "Heat index"
+#define D_HOLIDAY "Holiday"
 #define D_HOST "Host"
 #define D_HOSTNAME "Hostname"
 #define D_HUMIDITY "Υγρασία"
 #define D_ILLUMINANCE "Φωτεινότητα"
 #define D_IMMEDIATE "άμεσο"      // Button immediate
 #define D_INDEX "Κατάλογος"
+#define D_AIRQUALITY "Ποιότητα αέρα"
+#define D_IAQ_CALIBRATING "(βαθμονόμηση βασικής γραμμής, διατηρήστε τον αέρα καθαρό)"
 #define D_INFO "Πληροφορίες"
 #define D_INFRARED "Υπέρυθρο"
 #define D_INITIALIZED "Αρχικοποιήθηκε"
 #define D_IP_ADDRESS "Διεύθυνση IP"
 #define D_LIGHT "Φως"
+#define D_LOW "Low"
 #define D_LQI "LQI"                  // Zigbee Link Quality Index
 #define D_LWT "LWT"
+#define D_MANUAL "Manual"
 #define D_MODULE "Μονάδα"
 #define D_MOISTURE "Moisture"
 #define D_MQ "MQ"
 #define D_MQTT "MQTT"
 #define D_MULTI_PRESS "ανίχνευση για πολλαπλά πατήματα"
+#define D_NA "N/A"
 #define D_NOISE "Θόρυβος"
 #define D_NONE "Κανένα"
 #define D_NOX "NOx"
@@ -222,6 +232,7 @@
 #define D_WATER_DEPTH "Βάθος νερού"
 #define D_WEB_SERVER "Διακομιστής Web"
 #define D_WEIGHT "Βάρος"
+#define D_WINDOW_OPEN "Window open"
 
 // tasmota.ino
 #define D_WARNING_MINIMAL_VERSION "ΠΡΟΕΙΔΟΠΟΙΗΣΗ Αυτή η έκδοση δεν αποθηκεύει τις ρυθμίσεις"
@@ -972,6 +983,9 @@
 #define D_SENSOR_IEM3000_RX    "iEM3000 RX"
 #define D_SENSOR_MIEL_HVAC_TX  "MiEl HVAC Tx"
 #define D_SENSOR_MIEL_HVAC_RX  "MiEl HVAC Rx"
+#define D_SENSOR_MIEL_HVAC_MB_TX  "MiEl HVAC MB Tx"
+#define D_SENSOR_MIEL_HVAC_MB_RX  "MiEl HVAC MB Rx"
+#define D_SENSOR_MIEL_HVAC_MB_TXEN  "MiEl HVAC MB DE"
 #define D_SENSOR_PROJECTOR_CTRL_TX  "DLP Tx"
 #define D_SENSOR_PROJECTOR_CTRL_RX  "DLP Rx"
 #define D_SENSOR_SHELLY_DIMMER_BOOT0 "SHD Boot 0"
@@ -1340,5 +1354,16 @@
 // xnrg_25_v9240.ino
 #define D_SENSOR_V9240_TX "V9240 TX"
 #define D_SENSOR_V9240_RX "V9240 RX"
+
+#define D_SENSOR_MBS_RX_ENA    "ModBr Rx Ena"
+
+// xdrv_94_modbus_relay.ino
+#define D_MODBUSRELAY_TX         "MbsRelay TX"
+#define D_MODBUSRELAY_TX_ENA     "MbsRelay TX Ena"
+#define D_MODBUSRELAY_RX         "MbsRelay RX"
+#define D_MODBUSRELAY_RX_ENA     "MbsRelay RX Ena"
+
+// xdrv_89_esp32_shelly_emulation.ino
+#define D_SHELLY                 "Shelly"
 
 #endif  // _LANGUAGE_EL_GR_H_

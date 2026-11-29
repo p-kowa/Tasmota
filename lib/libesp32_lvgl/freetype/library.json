@@ -12,7 +12,6 @@
   "platforms": "espressif32",
   "build": {
     "srcFilter": [
-        "+<base/ftsystem.c>",
         "+<base/ftinit.c>",
         "+<base/ftdebug.c>",
         "+<base/ftbitmap.c>",
@@ -22,6 +21,7 @@
 
         "+<base/ftbbox.c>",
         "+<base/ftglyph.c>",
+        "+<base/ftmm.c>",
 
         "+<base/ftbdf.c>",
 

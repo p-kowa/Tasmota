@@ -35,8 +35,14 @@ jobs:
           - tasmota32c5ser-safeboot
           - tasmota32c6-safeboot
           - tasmota32c6ser-safeboot
+          - tasmota32c61-safeboot
+          - tasmota32c61ser-safeboot
           - tasmota32p4-safeboot
           - tasmota32p4ser-safeboot
+          - tasmota32p4r3-safeboot
+          - tasmota32p4r3ser-safeboot
+          - tasmota32s31-safeboot
+          - tasmota32s31ser-safeboot
     steps:
       - uses: actions/checkout@v6
         with:
@@ -139,7 +145,10 @@ jobs:
           - tasmota32c3
           - tasmota32c5
           - tasmota32c6
+          - tasmota32c61
           - tasmota32p4
+          - tasmota32p4r3
+          - tasmota32s31
           - tasmota32s2
           - tasmota32s2cdc
           - tasmota32s3
@@ -169,7 +178,7 @@ jobs:
       - name: Move safeboot files
         run: |
           mkdir -p ./firmware/firmware
-          find ./temp -type f -exec cp -t ./firmware/firmware {} +
+          find ./temp -type f -exec cp -f -t ./firmware/firmware {} +
       - name: Add SHA to footer
         run: |
           COMMIT_SHA_LONG=$(git rev-parse --short HEAD || echo "")

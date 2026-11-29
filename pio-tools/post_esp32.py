@@ -57,7 +57,10 @@ if github_actions and os.path.exists(os.path.normpath(os.path.join(".", "firmwar
 
 # Copy pins_arduino.h to variants folder
 if variants_dir:
-    mcu_build_variant_path = os.path.normpath(join(FRAMEWORK_DIR, "variants", mcu_build_variant, "pins_arduino.h"))
+    mcu_build_variant_path = os.path.normpath(join(env.subst("$PROJECT_DIR"), "pins_arduino", mcu_build_variant, "pins_arduino.h"))
+    if not os.path.isfile(mcu_build_variant_path):
+        print(Fore.RED + "*** Missing " + mcu_build_variant_path + " - copy it from framework variants/" + mcu_build_variant + " ***")
+        exit(1)
     custom_variant_build = os.path.normpath(join(env.subst("$PROJECT_DIR"), variants_dir , mcu_build_variant, "pins_arduino.h"))
     os.makedirs(os.path.normpath(join(env.subst("$PROJECT_DIR"), variants_dir , mcu_build_variant)), exist_ok=True)
     shutil.copy(mcu_build_variant_path, custom_variant_build)
@@ -80,7 +83,11 @@ def esp32_detect_flashsize():
         return "4MB",False
     else:
         esptool_flags = ["flash-id"]
-        esptool_cmd = [env.subst("$OBJCOPY")] + esptool_flags
+        esptool_cmd = [env.subst("$OBJCOPY")]
+        upload_port = env.get("UPLOAD_PORT", "")
+        if upload_port and str(upload_port).lower() not in ("none", "auto"):
+            esptool_cmd += ["--port", env.subst("$UPLOAD_PORT")]
+        esptool_cmd += esptool_flags
         try:
             output = subprocess.run(esptool_cmd, capture_output=True).stdout.splitlines()
             for l in output:
@@ -140,9 +147,15 @@ def esp32_build_filesystem(fs_size):
         print(Fore.GREEN + "Will create filesystem with the following file(s):")
         print()
     for file in files:
+        # Remove leading and trailing whitespace, ignore empty lines
+        file = file.strip()
+        if not file:
+            continue
+
         if "no_files" in file:
             continue
-        if "http" and "://" in file:
+        # Remote URL
+        if file.startswith(("http://", "https://")):
             response = requests.get(file.split(" ")[0])
             if response.ok:
                 target = os.path.normpath(join(filesystem_dir, file.split(os.path.sep)[-1]))
@@ -155,6 +168,8 @@ def esp32_build_filesystem(fs_size):
             else:
                 print(Fore.RED + "Failed to download: ",file)
             continue
+        # Local path (relative to PROJECT_DIR or absolute)
+        file = file if os.path.isabs(file) else os.path.normpath(join(env.subst("$PROJECT_DIR"), file))
         if os.path.isdir(file):
             print(f"{file}/ (directory)")
             shutil.copytree(file, filesystem_dir, dirs_exist_ok=True)
@@ -211,30 +226,56 @@ def esp32_build_filesystem(fs_size):
     print(Fore.GREEN + f"LittleFS image created: {output_file}")
     return True
 
+def esp32_safeboot_platform(tasmota_platform):
+    return tasmota_platform[:-3] if tasmota_platform.endswith("_2M") else tasmota_platform
+
 def esp32_fetch_safeboot_bin(tasmota_platform):
-    safeboot_fw_url = "http://ota.tasmota.com/tasmota32/release/" + tasmota_platform + "-safeboot.bin"
-    safeboot_fw_name = os.path.normpath(join(variants_dir, tasmota_platform + "-safeboot.bin"))
+    safeboot_platform = esp32_safeboot_platform(tasmota_platform)
+    safeboot_fw_name = os.path.normpath(join(variants_dir, safeboot_platform + "-safeboot.bin"))
     if(exists(safeboot_fw_name)):
-        print(Fore.GREEN + "Safeboot binary already in place")
-        return True
-    print()
-    print(Fore.GREEN + "Will download safeboot binary from URL:")
-    print(Fore.BLUE + safeboot_fw_url)
-    try:
-        response = requests.get(safeboot_fw_url)
-        open(safeboot_fw_name, "wb").write(response.content)
-        print(Fore.GREEN + "Safeboot binary written to variants path:")
-        print(Fore.BLUE + safeboot_fw_name)
-        return True
-    except:
-        print(Fore.RED + "Download of safeboot binary failed. Please check your Internet connection.")
-        print(Fore.RED + "Creation of " + tasmota_platform + "-factory.bin not possible")
-        print(Fore.YELLOW + "Without Internet " + Fore.GREEN + tasmota_platform + "-safeboot.bin" + Fore.YELLOW + " needs to be compiled before " + Fore.GREEN + tasmota_platform)
-        return False
+        try:
+            with open(safeboot_fw_name, "rb") as safeboot_file:
+                if safeboot_file.read(1) == b"\xE9":
+                    print(Fore.GREEN + "Safeboot binary already in place")
+                    return True
+        except OSError:
+            pass
+        print(Fore.YELLOW + "Existing safeboot file is not a valid ESP firmware image; downloading a replacement")
+
+    urls_to_try = [
+        ("release",     "http://ota.tasmota.com/tasmota32/release/" + safeboot_platform + "-safeboot.bin"),
+        ("development", "https://ota.tasmota.com/tasmota32/" + safeboot_platform + "-safeboot.bin"),
+    ]
+
+    for label, safeboot_fw_url in urls_to_try:
+        print()
+        print(Fore.GREEN + f"Will download safeboot binary from URL ({label}):")
+        print(Fore.BLUE + safeboot_fw_url)
+        try:
+            response = requests.get(safeboot_fw_url)
+            if not response.ok:
+                print(Fore.YELLOW + f"Safeboot download ({label}) failed with HTTP status {response.status_code} – trying next source...")
+                continue
+            if not response.content.startswith(b"\xE9"):
+                print(Fore.YELLOW + f"Downloaded file from {label} is not a valid ESP firmware image – trying next source...")
+                continue
+            with open(safeboot_fw_name, "wb") as safeboot_file:
+                safeboot_file.write(response.content)
+            print(Fore.GREEN + "Safeboot binary written to variants path:")
+            print(Fore.BLUE + safeboot_fw_name)
+            return True
+        except Exception as e:
+            print(Fore.YELLOW + f"Exception while downloading safeboot from {label}: {e} – trying next source...")
+
+    print(Fore.RED + "Download of safeboot binary failed from all sources. Please check your Internet connection.")
+    print(Fore.RED + "Creation of " + tasmota_platform + "-factory.bin not possible")
+    print(Fore.YELLOW + "Without download from Internet " + Fore.GREEN + safeboot_platform + "-safeboot.bin" + Fore.YELLOW + " needs to be compiled before " + Fore.GREEN + tasmota_platform)
+    return False
 
 def esp32_copy_new_safeboot_bin(tasmota_platform,new_local_safeboot_fw):
     print("Copy new local safeboot firmware to variants dir -> using it for further flashing operations")
-    safeboot_fw_name = os.path.normpath(join(variants_dir, tasmota_platform + "-safeboot.bin"))
+    safeboot_platform = esp32_safeboot_platform(tasmota_platform)
+    safeboot_fw_name = os.path.normpath(join(variants_dir, safeboot_platform + "-safeboot.bin"))
     if os.path.exists(variants_dir):
         try:
             shutil.copy(new_local_safeboot_fw, safeboot_fw_name)

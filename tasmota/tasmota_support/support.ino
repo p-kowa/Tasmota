@@ -21,6 +21,10 @@ extern "C" {
 extern struct rst_info resetInfo;
 }
 
+#ifdef ESP32 // ESP32 specific gpio driver defines
+#include "driver/gpio.h"
+#endif // ESP32
+
 /*********************************************************************************************\
  * ESP32 Watchdog
 \*********************************************************************************************/
@@ -37,7 +41,10 @@ void yield(void) {
 // patching delay(uint32_t ms)
 extern "C" void __real_delay(uint32_t ms);  // original function from Arduino Core
 
-extern "C" void __wrap_delay(uint32_t ms) {
+// Keep the linker-wrapped delay entry independent of neighboring LTO code.
+// With Xtensa GCC 15.3, LTO can otherwise place this symbol inside the tail
+// of SettingsText(), so calls to delay() enter the wrong instruction stream.
+extern "C" __attribute__((noipa, used, aligned(16))) void __wrap_delay(uint32_t ms) {
 #ifdef USE_ESP32_WDT
   if (ms) { feedLoopWDT(); }
   __real_delay(ms);
@@ -140,9 +147,8 @@ String GetResetReason(void) {
     char buff[32];
     strncpy_P(buff, PSTR(D_JSON_BLOCKED_LOOP), sizeof(buff));
     return String(buff);
-  } else {
-    return ESP_getResetReason();
   }
+  return ESP_getResetReason();
 }
 
 #ifdef ESP32
@@ -273,6 +279,33 @@ String GetBinary8(uint8_t value, size_t count) {
   return result;
 }
 
+// Release the heap buffer of a String now, and leave it empty but valid.
+// Use it when a String may hold a large buffer (e.g. a downloaded HTTP body)
+// that must go back to the heap before the String object itself is destroyed.
+// Works for subclasses too, e.g. StreamString: only the String part is moved.
+//
+// Why the usual ways keep the memory on ESP32 (arduino-esp32 WString.cpp):
+// - `s.clear()` only sets the length to 0.
+// - `s = ""` calls copy(), which keeps the buffer when reserve() finds it
+//   large enough. An empty string always fits.
+// - `s = String()` is a move assignment. String::move() keeps the buffer of
+//   `s` when it is large enough for the new content (on purpose: it saves a
+//   realloc after a reserve()). Again, an empty string always fits.
+// - The function that actually frees the buffer, invalidate(), is protected.
+// In all cases the length goes to 0 but the whole allocation stays in place.
+//
+// Why this works:
+// - `String drop(std::move(s))` calls the move constructor, not the move
+//   assignment. It starts from an empty object with no buffer (init()), so
+//   String::move() cannot reuse a buffer: `drop` takes over the buffer of `s`
+//   without copying, then resets `s` with init(), i.e. empty, no heap memory.
+// - `drop` is a local variable: its destructor runs when the function returns
+//   and frees the buffer.
+// - On ESP8266, assignment already frees the old buffer; this is harmless there.
+void StringFree(String &s) {
+  String drop(std::move(s));    // drop takes over the buffer, s is left empty
+}                               // ~String() of drop frees the buffer here
+
 // Get span until single character in string
 size_t strchrspn(const char *str1, int character)
 {
@@ -300,18 +333,22 @@ uint32_t ArgC(void) {
 }
 
 // Function to return a substring defined by a delimiter at an index
-char* subStr(char* dest, char* str, const char *delim, int index) {
+char* subStr(char* dest, int dest_len, char* str, const char *delim, int index) {
   char* write = dest;
   char* read = str;
   char ch = '.';
 
-  while (index && (ch != '\0')) {
+  while (index && dest_len && (ch != '\0')) {
     ch = *read++;
     if (strchr(delim, ch)) {
       index--;
-      if (index) { write = dest; }
+      if (index) { 
+        write = dest;
+        dest_len--;    // Prep for 0
+      }
     } else {
       *write++ = ch;
+      dest_len--;
     }
   }
   *write = '\0';
@@ -320,7 +357,7 @@ char* subStr(char* dest, char* str, const char *delim, int index) {
 }
 
 char* ArgV(char* dest, int index) {
-  return subStr(dest, XdrvMailbox.data, ",", index);
+  return subStr(dest, XdrvMailbox.data_len, XdrvMailbox.data, ",", index);
 }
 
 uint32_t ArgVul(uint32_t *args, uint32_t count) {
@@ -402,14 +439,12 @@ int TextToInt(char *str)
   return strtol(str, &p, radix);
 }
 
-char* dtostrfd(double number, unsigned char prec, char *s)
-{
+char* dtostrfd(double number, unsigned char prec, char *s) {
   if ((isnan(number)) || (isinf(number))) {  // Fix for JSON output (https://stackoverflow.com/questions/1423081/json-left-out-infinity-and-nan-json-status-in-ecmascript)
     strcpy_P(s, PSTR("null"));
     return s;
-  } else {
-    return dtostrf(number, 1, prec, s);
   }
+  return dtostrf(number, 1, prec, s);
 }
 
 char* Unescape(char* buffer, uint32_t* size)
@@ -725,8 +760,7 @@ char* NoAlNumToUnderscore(char* dest, const char* source)
   return dest;
 }
 
-char IndexSeparator(void)
-{
+char IndexSeparator(void) {
 /*
   // 20 bytes more costly !?!
   const char separators[] = { "-_" };
@@ -735,9 +769,8 @@ char IndexSeparator(void)
 */
   if (Settings->flag3.use_underscore) {  // SetOption64 - Enable "_" instead of "-" as sensor index separator
     return '_';
-  } else {
-    return '-';
   }
+  return '-';
 }
 
 void SetShortcutDefault(void)
@@ -1081,10 +1114,11 @@ uint32_t SqrtInt(uint32_t num)
   do {
     y = (x + num / x) / 2;
     if (y >= x) {
-      return x;
+      break;
     }
     x = y;
   } while (true);
+  return x;
 }
 
 uint32_t RoundSqrtInt(uint32_t num)
@@ -1231,10 +1265,9 @@ void ShowSource(uint32_t source)
   }
 }
 
-void WebHexCode(uint32_t i, const char* code)
-{
+void WebHexCode(uint32_t i, const char* code) {
+//  if (i >= COL_LAST) { return; }
   char scolor[10];
-
   strlcpy(scolor, code, sizeof(scolor));
   char* p = scolor;
   if ('#' == p[0]) { p++; }  // Skip
@@ -1249,46 +1282,18 @@ void WebHexCode(uint32_t i, const char* code)
   }
 
   uint32_t color = strtol(p, nullptr, 16);
-/*
-  if (3 == strlen(p)) {  // Convert 3 character to 6 character color code
-    uint32_t w = ((color & 0xF00) << 8) | ((color & 0x0F0) << 4) | (color & 0x00F);  // 00010203
-    color = w | (w << 4);                                                            // 00112233
-  }
-*/
-  uint32_t j = sizeof(Settings->web_color) / 3;          // First area contains j = 18 colors
-/*
-  if (i < j) {
-    Settings->web_color[i][0] = (color >> 16) & 0xFF;  // Red
-    Settings->web_color[i][1] = (color >> 8) & 0xFF;   // Green
-    Settings->web_color[i][2] = color & 0xFF;          // Blue
-  } else {
-    Settings->web_color2[i-j][0] = (color >> 16) & 0xFF;  // Red
-    Settings->web_color2[i-j][1] = (color >> 8) & 0xFF;   // Green
-    Settings->web_color2[i-j][2] = color & 0xFF;          // Blue
-  }
-*/
-  if (i >= j) {
-    // Calculate i to index in Settings->web_color2 - Dirty(!) but saves 128 bytes code
-    i += ((((uint8_t*)&Settings->web_color2 - (uint8_t*)&Settings->web_color) / 3) - j);
-  }
-  Settings->web_color[i][0] = (color >> 16) & 0xFF;  // Red
-  Settings->web_color[i][1] = (color >> 8) & 0xFF;   // Green
-  Settings->web_color[i][2] = color & 0xFF;          // Blue
+  uint32_t j = nitems(Settings->web_color);          // First area contains j = 18 colors
+  uint8_t* web_color = (i < j) ? (uint8_t*)Settings->web_color + (i * 3) : (uint8_t*)Settings->web_color2 + ((i - j) * 3);
+  *web_color++ = (color >> 16) & 0xFF;  // Red
+  *web_color++ = (color >> 8) & 0xFF;   // Green
+  *web_color = color & 0xFF;            // Blue
 }
 
-uint32_t WebColor(uint32_t i)
-{
-  uint32_t j = sizeof(Settings->web_color) / 3;          // First area contains j = 18 colors
-/*
-  uint32_t tcolor = (i<j)? (Settings->web_color[i][0] << 16) | (Settings->web_color[i][1] << 8) | Settings->web_color[i][2] :
-                           (Settings->web_color2[i-j][0] << 16) | (Settings->web_color2[i-j][1] << 8) | Settings->web_color2[i-j][2];
-*/
-  if (i >= j) {
-    // Calculate i to index in Settings->web_color2 - Dirty(!) but saves 128 bytes code
-    i += ((((uint8_t*)&Settings->web_color2 - (uint8_t*)&Settings->web_color) / 3) - j);
-  }
-  uint32_t tcolor = (Settings->web_color[i][0] << 16) | (Settings->web_color[i][1] << 8) | Settings->web_color[i][2];
-
+uint32_t WebColor(uint32_t i) {
+//  if (i >= COL_LAST) { return 0; }
+  uint32_t j = nitems(Settings->web_color);          // First area contains j = 18 colors
+  uint8_t* web_color = (i < j) ? (uint8_t*)Settings->web_color + (i * 3) : (uint8_t*)Settings->web_color2 + ((i - j) * 3);
+  uint32_t tcolor = (*web_color++ << 16) | (*web_color++ << 8) | *web_color;
   return tcolor;
 }
 
@@ -1516,19 +1521,6 @@ void TemplateConvert(uint8_t template8[], uint16_t template16[]) {
   }
   template16[(sizeof(mytmplt) / 2) -2] = Adc0Convert(template8[sizeof(mytmplt8285) -1]);
 }
-
-void ConvertGpios(void) {
-  if (Settings->gpio16_converted != 0xF5A0) {
-    // Convert 8-bit user template
-    TemplateConvert((uint8_t*)&Settings->ex_user_template8, (uint16_t*)&Settings->user_template);
-
-    for (uint32_t i = 0; i < sizeof(Settings->ex_my_gp8.io); i++) {
-      Settings->my_gp.io[i] = GpioConvert(Settings->ex_my_gp8.io[i]);
-    }
-    Settings->my_gp.io[(sizeof(myio) / 2) -1] = Adc0Convert(Settings->ex_my_adc0);
-    Settings->gpio16_converted = 0xF5A0;
-  }
-}
 #endif  // ESP8266
 
 int IRAM_ATTR Pin(uint32_t gpio, uint32_t index = 0) {
@@ -1723,7 +1715,7 @@ void TemplateGpios(myio *gp)
     j++;
 #endif  // ESP8266
 #ifdef ESP32
-#if CONFIG_IDF_TARGET_ESP32C2 || CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C6 || CONFIG_IDF_TARGET_ESP32P4
+#if CONFIG_IDF_TARGET_ESP32C2 || CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C6 || CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S31
     dest[i] = src[i];
 #elif CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
     if (22 == i) { j = 33; }    // skip 22-32
@@ -1799,10 +1791,15 @@ bool FlashPin(uint32_t pin) {
   return ((pin > 15) && (pin < 23));   // ESP32C5 has GPIOs 16-22 reserved for Flash
 #elif CONFIG_IDF_TARGET_ESP32C6
   return ((pin == 24) || (pin == 25) || (pin == 27) || (pin == 29) || (pin == 30));  // ESP32C6 has GPIOs 24-30 reserved for Flash, with some boards GPIOs 26 28 are useable
+#elif CONFIG_IDF_TARGET_ESP32C61
+  return ((pin >= 14) && (pin <= 21)); // ESP32C61 has GPIOs 14-21 reserved for Flash/PSRAM
 #elif CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
   return (pin > 21) && (pin < 33);     // ESP32S2 skip 22-32
 #elif CONFIG_IDF_TARGET_ESP32P4
   return false;                        // ESP32P4 has no flash pins, but GPIOs 34-38 are strapping pins
+#elif CONFIG_IDF_TARGET_ESP32S31
+  return ((pin >= 26) && (pin <= 28)) ||
+         ((pin >= 30) && (pin <= 32)); // SPI flash pins; GPIO29 is unbonded
 #else
   return (pin >= 28) && (pin <= 31);   // ESP32 skip 28-31
 #endif  // ESP32C2/C3/C5/C6 and S2/S3
@@ -1822,10 +1819,14 @@ bool RedPin(uint32_t pin) {            // Pin may be dangerous to change, displa
   return (2 == pin) || (7 == pin) || (25 == pin) || (27 == pin) || (28 == pin);  // ESP32C5: GPIO2,7,25,27,28 are strapping pins
 #elif CONFIG_IDF_TARGET_ESP32C6
   return (26 == pin) || (28 == pin);   // ESP32C6: GPIOs 26 28 are usually used for Flash (mode QIO/QOUT)
+#elif CONFIG_IDF_TARGET_ESP32C61
+  return (0 == pin) || (2 == pin) || (3 == pin) || (4 == pin) || (7 == pin) || (8 == pin) || (9 == pin);  // ESP32C61: GPIO0,2,3,4,7,8,9 are strapping pins
 #elif CONFIG_IDF_TARGET_ESP32S2
   return false;                        // No red pin on ESP32S3
 #elif  CONFIG_IDF_TARGET_ESP32P4
   return (34 >= pin) && (38 <= pin);   // strapping pins on ESP32P4
+#elif CONFIG_IDF_TARGET_ESP32S31
+  return false;
 #elif CONFIG_IDF_TARGET_ESP32S3
   return (33 <= pin) && (37 >= pin);   // ESP32S3: GPIOs 33..37 are usually used for PSRAM
 #else   // ESP32 red pins are 6-11 for original ESP32, other models like PICO are not impacted if flash pins are condfigured
@@ -1836,6 +1837,11 @@ bool RedPin(uint32_t pin) {            // Pin may be dangerous to change, displa
 }
 
 uint32_t ValidPin(uint32_t pin, uint32_t gpio, uint8_t isTuya = false) {
+#if CONFIG_IDF_TARGET_ESP32S31
+  if (!GPIO_IS_VALID_GPIO(pin)) {
+    return GPIO_NONE;
+  }
+#endif
   if (FlashPin(pin)) {
     return GPIO_NONE;    // Disable flash pins GPIO6, GPIO7, GPIO8 and GPIO11
   }
@@ -2175,8 +2181,18 @@ void SetSerialSwap(void) {
 }
 #endif
 
+void SetTasmotaGlobalBaudrate(uint32_t baudrate) {
+  TasmotaGlobal.baudrate = baudrate;
+  if (Settings != nullptr) {              // May not have been initialized yet
+    Settings->baudrate = TasmotaGlobal.baudrate / 300;
+  }
+  if (74700 == TasmotaGlobal.baudrate) {  // 74880 / 300 = 249,6. 249 * 300 = 74700
+    TasmotaGlobal.baudrate = 74880;       // ESP8266 ROM baudrate
+  }
+}
+
 void SetSerialBegin(void) {
-  TasmotaGlobal.baudrate = Settings->baudrate * 300;
+  SetTasmotaGlobalBaudrate(Settings->baudrate * 300);
   AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_SERIAL "Set to %s %d bit/s"), GetSerialConfig().c_str(), TasmotaGlobal.baudrate);
   Serial.flush();
 #ifdef ESP8266
@@ -2199,7 +2215,7 @@ void SetSerialBegin(void) {
 }
 
 void SetSerialInitBegin(void) {
-  TasmotaGlobal.baudrate = Settings->baudrate * 300;
+  SetTasmotaGlobalBaudrate(Settings->baudrate * 300);
   if ((GetSerialBaudrate() != TasmotaGlobal.baudrate) || (TS_SERIAL_8N1 != Settings->serial_config)) {
     SetSerialBegin();
   }
@@ -2216,8 +2232,7 @@ void SetSerialConfig(uint32_t serial_config) {
 }
 
 void SetSerialBaudrate(uint32_t baudrate) {
-  TasmotaGlobal.baudrate = baudrate;
-  Settings->baudrate = TasmotaGlobal.baudrate / 300;
+  SetTasmotaGlobalBaudrate(baudrate);
   if (GetSerialBaudrate() != TasmotaGlobal.baudrate) {
     SetSerialBegin();
   }
@@ -2226,15 +2241,14 @@ void SetSerialBaudrate(uint32_t baudrate) {
 void SetSerial(uint32_t baudrate, uint32_t serial_config) {
   Settings->flag.mqtt_serial = 0;  // CMND_SERIALSEND and CMND_SERIALLOG
   Settings->serial_config = serial_config;
-  TasmotaGlobal.baudrate = baudrate;
-  Settings->baudrate = TasmotaGlobal.baudrate / 300;
+  SetTasmotaGlobalBaudrate(baudrate);
   SetSeriallog(LOG_LEVEL_NONE);
   SetSerialBegin();
 }
 
 void ClaimSerial(void) {
 #ifdef ESP32
-#if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C6 || CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_IDF_TARGET_ESP32C3 || CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C6 || CONFIG_IDF_TARGET_ESP32C61 || CONFIG_IDF_TARGET_ESP32S2 || CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32S31
 #ifdef USE_USB_CDC_CONSOLE
   if (!tasconsole_serial) {
     return;              // USB console does not use serial
@@ -2245,8 +2259,7 @@ void ClaimSerial(void) {
   TasmotaGlobal.serial_local = true;
   AddLog(LOG_LEVEL_INFO, PSTR("SNS: Hardware Serial"));
   SetSeriallog(LOG_LEVEL_NONE);
-  TasmotaGlobal.baudrate = GetSerialBaudrate();
-  Settings->baudrate = TasmotaGlobal.baudrate / 300;
+  SetTasmotaGlobalBaudrate(GetSerialBaudrate());
 }
 
 void SerialSendRaw(char *codes)
@@ -2561,8 +2574,8 @@ void SyslogAsync(bool refresh) {
          :programname, isequal, "tasmota" stop                       # Do not log in syslog
       */
       char timestamp[mxtime];
-      subStr(timestamp, line, " ", 1);                        // 00:00:02.096-026
-      subStr(timestamp, timestamp, "-", 1);                   // 00:00:02.096
+      subStr(timestamp, sizeof(timestamp), line, " ", 1);                        // 00:00:02.096-026
+      subStr(timestamp, sizeof(timestamp), timestamp, "-", 1);                   // 00:00:02.096
 
       snprintf_P(header, sizeof(header), PSTR("<%d>1 %s%s000%s %s tasmota - - - "),
         128 + min(loglevel * 3, 7),                           // Error (1) = 131, Info (2) = 134, Debug (3) = 135, DebugMore = (4) 135
@@ -2573,7 +2586,7 @@ void SyslogAsync(bool refresh) {
       char msgid[5];
       char* line_msgid = strchr(msg_start, ' ');
       if (line_msgid && (line_msgid - msg_start < sizeof(msgid))) {  // Only 3 character message ids supported
-        subStr(msgid, msg_start, " ", 1);                     // HTP:
+        subStr(msgid, sizeof(msgid), msg_start, " ", 1);                     // HTP:
         uint32_t strlen_msgid = strlen(msgid) +1;
         msg_start += strlen_msgid;
         msg_len -= strlen_msgid;
@@ -2811,12 +2824,16 @@ void AddLogData(uint32_t loglevel, const char* log_data, const char* log_data_pa
 #ifdef ESP8266
     snprintf_P(mxtime, sizeof(mxtime), PSTR("%s-%03d"),
       mxtime, ESP_getFreeHeap1024());
-#else
+#ifdef USE_ESP8266_DEBUG_HEAP
+    snprintf_P(mxtime, sizeof(mxtime), PSTR("%s/%02d"),
+      mxtime, ESP_getHeapFragmentation());
+#endif  // USE_ESP8266_DEBUG_HEAP
+#else   // ESP32
     snprintf_P(mxtime, sizeof(mxtime), PSTR("%s-%03d/%02d"),
       mxtime, ESP_getFreeHeap1024(), ESP_getHeapFragmentation());
-#endif
+#endif  // ESP8266 or ESP32
   }
-  strcat(mxtime, " ");
+  strlcat(mxtime, " ", sizeof(mxtime));
 
   char empty[2] = { 0 };
   if (!log_data_payload) { log_data_payload = empty; }
@@ -2842,8 +2859,10 @@ void AddLogData(uint32_t loglevel, const char* log_data, const char* log_data_pa
     uint32_t log_data_len = strlen(log_data) + strlen(log_data_payload) + strlen(log_data_retained);
     if (log_data_len > MAX_LOGSZ) {
       too_long = (char*)malloc(TOPSZ);     // Use heap in favour of stack
+      if (too_long == nullptr) { return; }  // Drop the log without touching the existing buffer.
       snprintf_P(too_long, TOPSZ - 20, PSTR("%s%s"), log_data, log_data_payload);   // 20 = strlen("... 123456 truncated")
-      snprintf_P(too_long, TOPSZ, PSTR("%s... %d truncated"), too_long, log_data_len);
+      size_t prefix_len = strlen(too_long);
+      snprintf_P(too_long + prefix_len, TOPSZ - prefix_len, PSTR("... %d truncated"), log_data_len);
       log_data = too_long;
       log_data_payload = empty;
       log_data_retained = empty;
@@ -2911,6 +2930,7 @@ void AddLog(uint32_t loglevel, PGM_P formatP, ...) {
     return;
   }
 #endif
+  if (!loglevel) return; // loglevel == 0 -> nothing to log
   uint32_t highest_loglevel = HighestLogLevel();
   // If no logging is requested then do not access heap to fight fragmentation
   if ((loglevel <= highest_loglevel) && (TasmotaGlobal.masterlog_level <= highest_loglevel)) {
@@ -2965,6 +2985,45 @@ String HtmlEscape(const String unescaped) {
 
 String SettingsTextEscaped(uint32_t index) {
   return HtmlEscape(SettingsText(index));
+}
+// Truncate src to max UTF-8 codepoints with optional max visual width.
+// max_codepoints limits codepoints (0 = no limit)
+// max_width limits *approximated* visual width (0 = no limit):
+//    narrow chars (1-2 byte: ASCII, Latin, Cyrillic) approximated to cost 1 width unit
+//    wide chars (3-4 byte: CJK, emoji) approximated to cost 2 width units
+// Multi-byte characters are never split mid-sequence
+// ZWJ sequences and skin tone modifiers are not recognized as single glyphs and may be split
+String Utf8Truncate(const char *src, uint32_t max_codepoints, uint32_t max_width = 0) {
+  if (!src) { return String(); }
+  if (!max_codepoints && !max_width) {
+    return String(src);
+  }
+  size_t slen = strlen(src);
+  size_t bytes = 0;
+  size_t width = 0;
+  size_t chars = 0;
+  while (bytes < slen) {
+    if (max_codepoints && chars >= max_codepoints) { break; }
+    uint8_t lead = (uint8_t)src[bytes];
+    size_t clen = 1;
+    if      (lead >= 0xF0 && lead <= 0xF4) { clen = 4; }   // valid 4-byte lead
+    else if (lead >= 0xE0)                 { clen = 3; }   // 3-byte lead
+    else if (lead >= 0xC2)                 { clen = 2; }   // 2-byte lead (skip overlong 0xC0/0xC1)
+    // else: ASCII or stray continuation byte -> treat as 1 byte
+    if (bytes + clen > slen) { break; }
+    size_t cwidth = (clen >= 3) ? 2 : 1;
+    if (max_width && (width + cwidth > max_width)) { break; }
+    bytes += clen;
+    width += cwidth;
+    chars++;
+  }
+  if (!bytes) {
+    return String();
+  }
+  String result;
+  result.reserve(bytes);
+  result.concat(src, bytes);
+  return result;
 }
 
 String UrlEscape(const char *unescaped) {
