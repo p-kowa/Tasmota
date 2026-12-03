@@ -883,6 +883,12 @@ bool WSClientWrite(WiFiClient &client, const uint8_t *buf, size_t len) {
 void WSContentBegin(int code, int ctype) {
   Webserver->client().flush();
   WSHeaderSend();
+#ifdef USE_WEBSERVER_KEEPALIVE
+  // Keep the connection open for the next request (#25361, ESP8266 core with keepAlive()).
+  // GET only, so no request body is left unread. Not for event streams, which end with the
+  // connection, nor in WifiManager mode (captive portal clients)
+  Webserver->setKeepAlive((HTTP_GET == Webserver->method()) && (CT_STREAM != ctype) && !WifiIsInManagerMode());
+#endif  // USE_WEBSERVER_KEEPALIVE
   Webserver->setContentLength(CONTENT_LENGTH_UNKNOWN);
   WSSend(code, ctype, "");                         // Signal start of chunked content
   Web.chunk_buffer = "";
@@ -892,6 +898,7 @@ void WSContentBegin(int code, int ctype) {
 
 void _WSContentSend(const char* content, size_t size) {  // Lowest level sendContent for all core versions
   if (0 == size) { return; }                       // Empty content would end a chunked response, WSContentEnd() owns that
+  if (Webserver->isKeepAlive() && !Webserver->isChunked()) { return; }  // Persistent response already ended, content would corrupt the next one
   Webserver->sendContent(content, size);
 
   SHOW_FREE_MEM(PSTR("WSContentSend"));
@@ -1254,6 +1261,11 @@ void WSContentEnd(void) {
     delay(5);                                      // ESP32 stop() closes at once, ESP8266 stop() already waits for ACK
 #endif  // ESP32
   }
+
+  // Persistent connection: the response is complete, the core serves the next request on
+  // this connection. Unread data now belongs to that request, so it must not be discarded.
+  // A failed write cleared keep-alive and closed the client in the core.
+  if (Webserver->isKeepAlive() && Webserver->client().connected()) { return; }
 
   // Discard unread request data (e.g. a CRLF after a POST body). lwIP sends a RST instead
   // of a FIN when closing with unread received data, and the client then drops the end
@@ -3626,8 +3638,17 @@ void HandleUploadLoop(void) {
   static bool upload_error_signalled;
 
   if (!WebAuthenticate()) { return; }
-  if (!HttpCheckPriviledgedAccess(false)) { return; }
+  HTTPUpload& upload = Webserver->upload();
+  // Always clean up an aborted upload as its referer no longer matches once Wi-Fi is lost
+  if ((UPLOAD_FILE_ABORTED != upload.status) && !HttpCheckPriviledgedAccess(false)) { return; }
   if (UPL_NONE == Web.upload_file_type) { return; }  // Invalid or no file type so bail out
+
+  if (UPLOAD_FILE_START == upload.status) {
+    // Clear error and update left by a previous upload that never reached HandleUploadDone
+    Web.upload_error = 0;
+    upload_error_signalled = false;
+    if (Update.isRunning()) { Update.end(); }
+  }
 
   if (Web.upload_error) {
     if (!upload_error_signalled) {
@@ -3643,12 +3664,8 @@ void HandleUploadLoop(void) {
     return;
   }
 
-  HTTPUpload& upload = Webserver->upload();
-
   // ***** Step1: Start upload file
   if (UPLOAD_FILE_START == upload.status) {
-    Web.upload_error = 0;
-    upload_error_signalled = false;
     char tmp[16];
     
     WebGetArg("fsz", tmp, sizeof(tmp));                    // filesize

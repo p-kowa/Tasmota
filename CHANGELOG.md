@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 - Support for ESP32-S31
 - TasMesh keep known nodes reachable when MeshBroker is run again (#25352)
 - Extend command `GPIO` with more different display options
+- ESP8266 WebUI HTTP/1.1 keep-alive with `#define USE_WEBSERVER_KEEPALIVE`, disabled by default (#25363)
+- Range Extender allow Ethernet as the uplink on ESP32, add command `RgxEthernet 0/1` (#25354)
 
 ### Breaking Changed
 
@@ -18,6 +20,7 @@ All notable changes to this project will be documented in this file.
 - ESP32 compile NimBLE lib only when needed (#25330)
 - Modify command args in settings.json for upload port
 - GPIO pin definitions for new camera models
+- BLE EQ3-TRV handle button and wheel events (#25358)
 
 
 ### Fixed
@@ -36,6 +39,9 @@ All notable changes to this project will be documented in this file.
 - TasMesh do not run on the broker a command that is too long for its node (#25351)
 - Rules MQTT event exception on `Subscribe` or `Unsubscribe`
 - ESP32 Shutter compilation without `USE_ENERGY_SENSOR` (#25356)
+- WebUI upload refused after a previous upload was cut off
+- MiEL HVAC temperatures below 0 C wrapping to about 127 C (#25368)
+- MQTT 3.1.1 connection kept open after a short TCP write, causing broker `malformed packet`
 
 ### Removed
 
